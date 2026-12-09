@@ -1,0 +1,541 @@
+package benteng.client;
+
+import benteng.common.GameConfig;
+import benteng.common.MapData;
+import benteng.common.Player;
+import benteng.common.Protocol;
+import benteng.common.Team;
+import benteng.io.ConfigLoader;
+import benteng.io.MapLoader;
+import benteng.server.GameServer;
+import benteng.test.BotClient;
+import java.awt.CardLayout;
+import java.awt.Dimension;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.swing.JFrame;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
+
+/**
+ * Jendela Utama Klien Benteng Klasik MVP 1.1 dengan UX bersih:
+ *   1. MainMenuPanel  : Hanya 3 tombol -> PLAY VS BOT, PLAY ONLINE, EXIT.
+ *   2. BotSetupPanel  : Pengaturan ringkas lawan Bot (tanpa konfigurasi teknis server).
+ *   3. OnlineLobbyPanel: Ruang tunggu online yang otomatis terhubung ke server dari game.properties.
+ *   4. GamePanel      : Arena bermain penuh 2D Pixel Art.
+ */
+@SuppressWarnings("serial")
+public final class GameClient extends JFrame implements TcpClient.Listener {
+    private static final String SCREEN_MAIN_MENU = "MAIN_MENU";
+    private static final String SCREEN_BOT_SETUP = "BOT_SETUP";
+    private static final String SCREEN_ONLINE_LOBBY = "ONLINE_LOBBY";
+    private static final String SCREEN_GAME = "GAME";
+
+    private enum SessionMode {
+        NONE,
+        VS_BOT,
+        ONLINE
+    }
+
+    private final GameConfig config;
+    private final InputState inputState = new InputState();
+    private final TcpClient tcpClient = new TcpClient(this);
+    private final UdpClient udpClient;
+
+    private final CardLayout cardLayout = new CardLayout();
+    private final JPanel rootContainer = new JPanel(cardLayout);
+
+    private final MainMenuPanel mainMenuPanel;
+    private final BotSetupPanel botSetupPanel;
+    private final OnlineLobbyPanel onlineLobbyPanel;
+    private final GamePanel gamePanel;
+
+    private SessionMode sessionMode = SessionMode.NONE;
+    private String savedPlayerName = "Siswa";
+
+    // Menyimpan pilihan terakhir Play vs Bot untuk fitur "Main Lagi"
+    private Team lastBotTeam = Team.Z;
+    private int lastBotTeamSize = 3;
+    private int lastBotDurationSec = 180;
+
+    // Server lokal tidak terlihat (ephemeral port) khusus saat pemain memilih "Play vs Bot"
+    private GameServer localBotServer;
+    private final List<BotClient> managedBots = new ArrayList<>();
+
+    private volatile String activeServerHost = "127.0.0.1";
+    private volatile int myPlayerId = -1;
+    private volatile int myUdpToken = 0;
+    private volatile int serverUdpPort = 5001;
+    private volatile boolean amIRoomLeader = false;
+    private volatile Team myTeam = Team.Z;
+
+    private volatile MapData syncedMap;
+    private volatile int matchModeTime = 180;
+    private volatile int matchNumberT = 7;
+    private volatile int matchTeamSize = 3;
+    private final Map<Integer, String> lobbyNames = new ConcurrentHashMap<>();
+
+    public GameClient(GameConfig config) {
+        this.config = config;
+        this.udpClient = new UdpClient(inputState, config.inputRate);
+
+        setTitle("Benteng Klasik — Edisi Halaman Sekolah");
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setSize(1240, 780);
+        setMinimumSize(new Dimension(980, 660));
+        setLocationRelativeTo(null);
+
+        this.mainMenuPanel = new MainMenuPanel(this);
+        this.botSetupPanel = new BotSetupPanel(this);
+        this.onlineLobbyPanel = new OnlineLobbyPanel(this);
+        this.gamePanel = new GamePanel(this, inputState, config);
+
+        rootContainer.add(mainMenuPanel, SCREEN_MAIN_MENU);
+        rootContainer.add(botSetupPanel, SCREEN_BOT_SETUP);
+        rootContainer.add(onlineLobbyPanel, SCREEN_ONLINE_LOBBY);
+        rootContainer.add(gamePanel, SCREEN_GAME);
+
+        add(rootContainer);
+        cardLayout.show(rootContainer, SCREEN_MAIN_MENU);
+
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                shutdownActiveSession();
+            }
+        });
+    }
+
+    public void setSavedPlayerName(String name) {
+        if (name != null && !name.trim().isEmpty()) {
+            this.savedPlayerName = name.trim();
+        }
+    }
+
+    // =========================================================================
+    // NAVIGASI 3 TOMBOL MENU UTAMA: PLAY VS BOT, PLAY ONLINE, EXIT
+    // =========================================================================
+    public void showMainMenu() {
+        shutdownActiveSession();
+        cardLayout.show(rootContainer, SCREEN_MAIN_MENU);
+    }
+
+    public void openBotSetupScreen() {
+        shutdownActiveSession();
+        botSetupPanel.syncPlayerName(savedPlayerName);
+        cardLayout.show(rootContainer, SCREEN_BOT_SETUP);
+    }
+
+    public void openOnlineLobbyScreen() {
+        shutdownActiveSession();
+        sessionMode = SessionMode.ONLINE;
+        onlineLobbyPanel.syncPlayerName(savedPlayerName);
+        onlineLobbyPanel.clearChat();
+        cardLayout.show(rootContainer, SCREEN_ONLINE_LOBBY);
+        connectOnlineSilently();
+    }
+
+    public void reconnectOnlineLobby() {
+        savedPlayerName = onlineLobbyPanel.getEnteredPlayerName();
+        shutdownNetworkOnly();
+        sessionMode = SessionMode.ONLINE;
+        connectOnlineSilently();
+    }
+
+    public void leaveOnlineToMainMenu() {
+        showMainMenu();
+    }
+
+    public void exitApplication() {
+        shutdownActiveSession();
+        dispose();
+        System.exit(0);
+    }
+
+    // =========================================================================
+    // PELUNCURAN PLAY VS BOT & PLAY ONLINE (TANPA INPUT TEKNIS SERVER DI UI)
+    // =========================================================================
+    public void launchBotMatch(String playerName, Team chosenTeam, int teamSize, int durationSec) {
+        shutdownActiveSession();
+        this.savedPlayerName = playerName;
+        this.lastBotTeam = chosenTeam;
+        this.lastBotTeamSize = teamSize;
+        this.lastBotDurationSec = durationSec;
+        this.sessionMode = SessionMode.VS_BOT;
+
+        Thread launcher = new Thread(() -> {
+            try {
+                GameConfig botServerCfg = ConfigLoader.load("config/game.properties");
+                botServerCfg.tcpPort = 0; // Port otomatis lokal di balik layar
+                botServerCfg.udpPort = 0;
+                botServerCfg.modeTimeSeconds = durationSec;
+
+                MapData map = MapLoader.load(botServerCfg.defaultMapPath, botServerCfg);
+                localBotServer = new GameServer(botServerCfg, map);
+                localBotServer.startServer();
+
+                int localPort = localBotServer.getActualTcpPort();
+                activeServerHost = "127.0.0.1";
+                tcpClient.connect("127.0.0.1", localPort, playerName);
+
+                for (int i = 0; i < 40 && myPlayerId < 0; i++) {
+                    Thread.sleep(35L);
+                }
+
+                tcpClient.sendLine(Protocol.TEAM + " " + chosenTeam.name());
+                tcpClient.sendLine(Protocol.READY + " 1");
+
+                // Isi rekan setim dan lawan dengan BotClient otomatis
+                Team enemyTeam = chosenTeam.opposite();
+                for (int i = 1; i < teamSize; i++) {
+                    BotClient ally = new BotClient("127.0.0.1", localPort, "Teman_" + i, chosenTeam);
+                    managedBots.add(ally);
+                    ally.startAsync();
+                }
+                for (int i = 1; i <= teamSize; i++) {
+                    BotClient foe = new BotClient("127.0.0.1", localPort, "Lawan_" + i, enemyTeam);
+                    managedBots.add(foe);
+                    foe.startAsync();
+                }
+
+                // Tunggu semua bot siap, lalu langsung mulai pertandingan
+                for (int attempt = 0; attempt < 50; attempt++) {
+                    Thread.sleep(60L);
+                    if (localBotServer == null) return;
+                    List<Player> roster = localBotServer.getRegistry().snapshotLobbyPlayers();
+                    if (roster.size() == teamSize * 2) {
+                        boolean allReady = true;
+                        for (Player p : roster) {
+                            if (!p.ready) {
+                                allReady = false;
+                                break;
+                            }
+                        }
+                        if (allReady) break;
+                    }
+                }
+                tcpClient.sendLine(Protocol.START);
+            } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    JOptionPane.showMessageDialog(this,
+                            "Gagal memulai permainan vs Bot:\n" + ex.getMessage(),
+                            "Permainan Gagal Dimulai", JOptionPane.ERROR_MESSAGE);
+                    showMainMenu();
+                });
+            }
+        }, "BotMatchLauncher");
+        launcher.setDaemon(true);
+        launcher.start();
+    }
+
+    private void connectOnlineSilently() {
+        // Reload config/game.properties setiap kali buka Play Online agar perubahan IP/Port langsung terbaca
+        String host = config.serverHost;
+        int port = config.tcpPort;
+        try {
+            GameConfig latest = ConfigLoader.load("config/game.properties");
+            host = latest.serverHost;
+            port = latest.tcpPort;
+        } catch (Exception ignored) {
+        }
+
+        final String targetHost = host;
+        final int targetPort = port;
+        this.activeServerHost = targetHost;
+        onlineLobbyPanel.setOnlineState(false, false, "Menghubungkan ke Ruang Tunggu Online...");
+
+        Thread connector = new Thread(() -> {
+            try {
+                tcpClient.connect(targetHost, targetPort, savedPlayerName);
+            } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    if (sessionMode == SessionMode.ONLINE) {
+                        onlineLobbyPanel.setOnlineState(
+                                false, false,
+                                "Server Online belum aktif. Nyalakan server lalu klik 'Coba Hubungkan Lagi'."
+                        );
+                    }
+                });
+            }
+        }, "OnlineConnector");
+        connector.setDaemon(true);
+        connector.start();
+    }
+
+    public void sendLobbyCommand(String cmd) {
+        tcpClient.sendLine(cmd);
+    }
+
+    public void sendSurrenderVote(boolean active) {
+        tcpClient.sendLine(active ? Protocol.SURRENDER : Protocol.UNSURRENDER);
+    }
+
+    public void sendChat(String text) {
+        tcpClient.sendLine(Protocol.CHAT + " " + text);
+    }
+
+    public void exitMatchScreen() {
+        gamePanel.stopRendering();
+        if (sessionMode == SessionMode.ONLINE && tcpClient.isConnected()) {
+            // Jika keluar di tengah pertandingan online, putus dan kembali ke menu utama
+            showMainMenu();
+        } else {
+            showMainMenu();
+        }
+    }
+
+    private void shutdownNetworkOnly() {
+        gamePanel.stopRendering();
+        udpClient.stop();
+        tcpClient.disconnect();
+        myPlayerId = -1;
+        amIRoomLeader = false;
+    }
+
+    private void shutdownActiveSession() {
+        sessionMode = SessionMode.NONE;
+        shutdownNetworkOnly();
+
+        for (BotClient b : managedBots) {
+            b.stopBot();
+        }
+        managedBots.clear();
+
+        if (localBotServer != null) {
+            localBotServer.stopServer();
+            localBotServer = null;
+        }
+    }
+
+    // =========================================================================
+    // PEMROSESAN PESAN SERVER DI EDT SWING
+    // =========================================================================
+    @Override
+    public void onTcpLine(String line) {
+        SwingUtilities.invokeLater(() -> handleServerLineOnEdt(line));
+    }
+
+    @Override
+    public void onTcpDisconnected(String reason) {
+        SwingUtilities.invokeLater(() -> {
+            gamePanel.stopRendering();
+            udpClient.stop();
+            if (sessionMode == SessionMode.ONLINE) {
+                cardLayout.show(rootContainer, SCREEN_ONLINE_LOBBY);
+                onlineLobbyPanel.setOnlineState(false, false, "Terputus dari server online.");
+            } else if (sessionMode == SessionMode.VS_BOT) {
+                showMainMenu();
+            }
+        });
+    }
+
+    private void handleServerLineOnEdt(String line) {
+        String[] parts = line.split("\\s+");
+        String cmd = parts[0].toUpperCase();
+
+        try {
+            switch (cmd) {
+                case Protocol.WELCOME: {
+                    myPlayerId = Integer.parseInt(parts[1]);
+                    myUdpToken = Integer.parseInt(parts[2]);
+                    amIRoomLeader = (parts.length >= 4 && "1".equals(parts[3]));
+                    serverUdpPort = (parts.length >= 5) ? Integer.parseInt(parts[4]) : config.udpPort;
+
+                    udpClient.start(activeServerHost, serverUdpPort, myUdpToken);
+                    tcpClient.sendLine(Protocol.UDPPORT + " " + udpClient.getLocalPort());
+
+                    if (sessionMode == SessionMode.ONLINE) {
+                        onlineLobbyPanel.setOnlineState(
+                                true,
+                                amIRoomLeader,
+                                amIRoomLeader
+                                        ? "Terhubung — Kamu Ketua Room (pastikan kedua tim seimbang & SIAP)"
+                                        : "Terhubung — Pilih tim dan tekan SIAP BERMAIN"
+                        );
+                    }
+                    break;
+                }
+                case Protocol.LOBBY: {
+                    String payload = line.length() > 6 ? line.substring(6).trim() : "";
+                    parseLobbyNamesAndLeader(payload);
+                    if (sessionMode == SessionMode.ONLINE) {
+                        onlineLobbyPanel.setOnlineState(
+                                true,
+                                amIRoomLeader,
+                                amIRoomLeader
+                                        ? "Terhubung — Kamu Ketua Room (pastikan kedua tim seimbang & SIAP)"
+                                        : "Terhubung — Pilih tim dan tekan SIAP BERMAIN"
+                        );
+                        onlineLobbyPanel.updateRoster(payload, myPlayerId);
+                    }
+                    break;
+                }
+                case Protocol.MAPSYNC: {
+                    String compact = line.substring(Protocol.MAPSYNC.length()).trim();
+                    syncedMap = MapLoader.decodeCompact(compact, config);
+                    break;
+                }
+                case Protocol.CONFIG: {
+                    matchModeTime = Integer.parseInt(parts[2]);
+                    config.scoreWeightPrison = Integer.parseInt(parts[3]);
+                    config.scoreWeightCapture = Integer.parseInt(parts[4]);
+                    matchNumberT = Integer.parseInt(parts[5]);
+                    matchTeamSize = (parts.length >= 7) ? Integer.parseInt(parts[6]) : ((matchNumberT - 1) / 2);
+                    break;
+                }
+                case Protocol.START: {
+                    udpClient.resetSnapshotsForNewMatch();
+                    MapData m = syncedMap != null ? syncedMap : MapLoader.load(config.defaultMapPath, config);
+                    gamePanel.startLiveMatch(
+                            m, udpClient, myPlayerId, myTeam,
+                            matchModeTime, matchNumberT, matchTeamSize, lobbyNames
+                    );
+                    cardLayout.show(rootContainer, SCREEN_GAME);
+                    gamePanel.requestFocusInWindow();
+                    break;
+                }
+                case Protocol.TIME: {
+                    gamePanel.updateTimeAndScore(Integer.parseInt(parts[1]), null, null);
+                    break;
+                }
+                case Protocol.SCORE: {
+                    gamePanel.updateTimeAndScore(null, Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+                    break;
+                }
+                case Protocol.EVENT: {
+                    handleGameEvent(parts);
+                    break;
+                }
+                case Protocol.CHATFROM: {
+                    String sender = parts.length >= 2 ? parts[1] : "Pemain";
+                    String msg = line.substring(Math.min(line.length(),
+                            Protocol.CHATFROM.length() + 1 + sender.length())).trim();
+                    onlineLobbyPanel.appendChatMessage(sender + ": " + msg);
+                    gamePanel.pushFeed(sender + ": " + msg);
+                    break;
+                }
+                case Protocol.END: {
+                    String res = parts[1];
+                    String reason = parts[2];
+                    int sz = Integer.parseInt(parts[3]);
+                    int sx = Integer.parseInt(parts[4]);
+                    gamePanel.updateTimeAndScore(null, sz, sx);
+                    handleMatchEndedDialog(res, reason, sz, sx);
+                    break;
+                }
+                case Protocol.ERR: {
+                    String humanMsg = line.substring(4).replace('_', ' ');
+                    if (sessionMode == SessionMode.ONLINE) {
+                        onlineLobbyPanel.appendChatMessage("Info: " + humanMsg);
+                    }
+                    gamePanel.pushFeed(humanMsg);
+                    break;
+                }
+                default:
+                    break;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void parseLobbyNamesAndLeader(String payload) {
+        lobbyNames.clear();
+        if (payload.isEmpty()) return;
+        for (String item : payload.split(";")) {
+            String[] f = item.split(":");
+            if (f.length >= 4) {
+                int id = Integer.parseInt(f[0]);
+                lobbyNames.put(id, f[1]);
+                if (id == myPlayerId) {
+                    myTeam = "X".equalsIgnoreCase(f[2]) ? Team.X : Team.Z;
+                    if (f.length >= 5) {
+                        amIRoomLeader = "H".equals(f[4]);
+                    }
+                }
+            }
+        }
+    }
+
+    private void handleGameEvent(String[] parts) {
+        if (parts.length < 2) return;
+        String sub = parts[1];
+        if (Protocol.EVT_CAPTURE.equals(sub) && parts.length >= 4) {
+            int capId = Integer.parseInt(parts[2]);
+            int vicId = Integer.parseInt(parts[3]);
+            gamePanel.pushFeed(lobbyNames.getOrDefault(capId, "P" + capId)
+                    + " menangkap " + lobbyNames.getOrDefault(vicId, "P" + vicId) + "!");
+        } else if (Protocol.EVT_FREE.equals(sub) && parts.length >= 3) {
+            String[] ids = parts[2].split(",");
+            StringBuilder names = new StringBuilder();
+            for (int i = 0; i < ids.length; i++) {
+                if (i > 0) names.append(", ");
+                names.append(lobbyNames.getOrDefault(Integer.parseInt(ids[i]), "P" + ids[i]));
+            }
+            gamePanel.pushFeed(names + " berhasil dibebaskan!");
+        } else if (Protocol.EVT_SURRENDERVOTE.equals(sub) && parts.length >= 5) {
+            Team t = Team.valueOf(parts[2]);
+            int v = Integer.parseInt(parts[3]);
+            int need = Integer.parseInt(parts[4]);
+            gamePanel.updateSurrenderStatus(t, v, need);
+        }
+    }
+
+    private void handleMatchEndedDialog(String res, String reason, int sz, int sx) {
+        gamePanel.stopRendering();
+
+        String title = Protocol.RES_WIN_Z.equals(res) ? "TIM BIRU MENANG!"
+                : (Protocol.RES_WIN_X.equals(res) ? "TIM MERAH MENANG!" : "PERTANDINGAN SERI!");
+        String reasonDesc = Protocol.REASON_TOUCH.equals(reason) ? "Berhasil menyentuh Pohon Benteng lawan!"
+                : (Protocol.REASON_SURRENDER.equals(reason) ? "Tim lawan memilih menyerah."
+                        : "Waktu habis — penentuan lewat skor akhir.");
+
+        String summary = reasonDesc
+                + "\n\nSkor Akhir:"
+                + "\n• Tim Biru : " + sz
+                + "\n• Tim Merah : " + sx;
+
+        if (sessionMode == SessionMode.VS_BOT) {
+            int choice = JOptionPane.showOptionDialog(
+                    this,
+                    summary + "\n\nIngin bermain lagi?",
+                    title,
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.INFORMATION_MESSAGE,
+                    null,
+                    new String[]{"Main Lagi", "Menu Utama"},
+                    "Main Lagi"
+            );
+            if (choice == JOptionPane.YES_OPTION) {
+                launchBotMatch(savedPlayerName, lastBotTeam, lastBotTeamSize, lastBotDurationSec);
+            } else {
+                showMainMenu();
+            }
+        } else {
+            JOptionPane.showMessageDialog(this, summary, title, JOptionPane.INFORMATION_MESSAGE);
+            cardLayout.show(rootContainer, SCREEN_ONLINE_LOBBY);
+        }
+    }
+
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            } catch (Exception ignored) {
+            }
+            GameConfig cfg;
+            try {
+                cfg = ConfigLoader.load("config/game.properties");
+            } catch (Exception e) {
+                cfg = new GameConfig();
+            }
+            GameClient client = new GameClient(cfg);
+            client.setVisible(true);
+        });
+    }
+}

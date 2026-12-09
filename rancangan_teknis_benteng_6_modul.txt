@@ -1,0 +1,1287 @@
+==============================================================================
+ BENTENG KLASIK - RANCANGAN TEKNIS IMPLEMENTASI 6 MODUL PROGNET
+==============================================================================
+Basis aturan    : aturan_game_benteng_klasik.txt (selanjutnya "Dokumen Aturan")
+Basis materi    : Modul Praktikum Pemrograman Internet (6 modul, Java)
+Target          : PROTOTIPE yang berjalan di jaringan lokal (LAN). Bukan produk
+                  jadi, tanpa publikasi, tanpa grafis bagus.
+Bahasa/Platform : Java 8 atau lebih baru, tanpa library luar (hanya JDK).
+                  Tampilan klien memakai Swing (sudah ada di JDK).
+
+DAFTAR ISI
+  1.  Ringkasan dan Pemetaan Modul ke Fitur Game
+  2.  Arsitektur dan Keputusan Desain
+  3.  Struktur Project dan Daftar Kelas
+  4.  Model Data dan Parameter Awal
+  5.  Fase 0 - Inti Logika (tanpa jaringan)
+  6.  Fase 1 - Modul 1: Stream I/O
+  7.  Fase 2 - Modul 2: URL, URLConnection, DataStream
+  8.  Fase 3 - Modul 3: Thread
+  9.  Fase 4 - Modul 4: Sinkronisasi
+  10. Fase 5 - Modul 5: Socket TCP
+  11. Fase 6 - Modul 6: Socket UDP
+  12. Fase 7 - Klien Minimal dan Integrasi
+  13. Rencana Pengujian (diturunkan dari Dokumen Aturan)
+  14. Urutan Kerja dan Checklist
+  15. Risiko dan Hal yang Belum Diputuskan
+  16. Lampiran (format map, protokol, parameter)
+
+
+==============================================================================
+1. RINGKASAN DAN PEMETAAN MODUL KE FITUR GAME
+==============================================================================
+Prinsip: setiap modul dipakai untuk satu kebutuhan nyata di game, bukan
+sekadar contoh terpisah. Satu program, enam modul.
+
+ MODUL                    DIPAKAI DI GAME UNTUK                      WUJUD
+ -----------------------  -----------------------------------------  --------------------
+ 1. Stream I/O            Baca file map dan konfigurasi, tulis log   MapLoader,
+                          pertandingan, simpan hasil pertandingan    ConfigLoader,
+                                                                     MatchLogger,
+                                                                     ResultStore
+ 2. URL & URLConnection   a. Unduh map/konfigurasi dari URL          MapDownloader
+    + DataInput/Output    b. Format biner paket UDP dan file         PacketCodec,
+      Stream                 replay (writeInt, writeFloat, dst.)     ReplayWriter/Reader
+ 3. Thread                Banyak pekerjaan berjalan bersamaan:       GameLoop,
+                          game loop, handler tiap klien, penerima    ClientHandler,
+                          UDP, pengirim input, timer                 UdpReceiver, dll
+ 4. Sinkronisasi          Menjaga data bersama tetap benar: antrean  InputQueue,
+                          input, daftar klien, suara menyerah,       ClientRegistry,
+                          skor. Plus demo race condition/deadlock    SurrenderVote
+ 5. Socket TCP            Lobby, pilih tim, mulai, menyerah, chat,   GameServer,
+                          kejadian penting (tertangkap, bebas, menang) ClientHandler,
+                                                                     TcpClient
+ 6. Socket UDP            Aliran real-time: arah gerak dari klien,   UdpReceiver,
+                          snapshot posisi dari server                UdpBroadcaster,
+                                                                     UdpClient
+
+Hasil akhir prototipe:
+  - 1 server (dijalankan salah satu pemain atau di terminal terpisah).
+  - 2 sampai 10 klien (1v1 sampai 5v5) di LAN, atau klien bot untuk uji.
+  - Aturan sesuai Dokumen Aturan: nomor, tangkap, penjara, rantai, semak,
+    skor, menyerah.
+
+
+==============================================================================
+2. ARSITEKTUR DAN KEPUTUSAN DESAIN
+==============================================================================
+2.1 Diagram
+
+     KLIEN Z1                 KLIEN X1               (klien lain...)
+   +-------------+          +-------------+
+   | Swing UI    |          | Swing UI    |
+   | TcpClient   |          | TcpClient   |
+   | UdpClient   |          | UdpClient   |
+   +--+-------+--+          +--+-------+--+
+      |TCP    |UDP             |TCP    |UDP
+      |       |                |       |
+   ===v=======v================v=======v======== LAN ==========
+      |       |                |       |
+   +--v-------v----------------v-------v---------------------+
+   |                         SERVER                          |
+   |  TcpAcceptor --> ClientHandler (1 thread per klien)     |
+   |  UdpReceiver ---> InputQueue --+                        |
+   |                                v                        |
+   |                       GameLoop (1 thread, 30 tick/s)    |
+   |                       RuleEngine + GameState            |
+   |                                |                        |
+   |            UdpBroadcaster <----+----> MatchLogger       |
+   |            (snapshot per tim)         ReplayWriter      |
+   +---------------------------------------------------------+
+
+2.2 Keputusan desain (alasan singkat)
+
+ D1. SERVER OTORITER (authoritative).
+     Hanya server yang menghitung tangkap, bebas, menang. Klien hanya
+     mengirim arah gerak dan menggambar hasil.
+     Alasan: aturan "semua kejadian satu tick dihitung bersamaan"
+     (Dokumen Aturan bagian 12) hanya bisa konsisten kalau satu tempat saja
+     yang menghitung.
+
+ D2. DUA JALUR JARINGAN.
+     TCP: hal yang tidak boleh hilang dan jarang terjadi (lobby, tertangkap,
+          bebas, menang, menyerah).
+     UDP: hal yang sering dan boleh hilang (arah gerak, posisi).
+     Alasan: sesuai perbandingan di Modul 6, UDP cocok untuk game online.
+
+ D3. SNAPSHOT PENUH, BUKAN SELISIH.
+     Setiap paket UDP dari server berisi keadaan lengkap. Paket yang hilang
+     atau datang terlambat cukup diabaikan, snapshot berikutnya
+     memperbaikinya. Klien membuang snapshot yang nomor urutnya lebih lama.
+
+ D4. SATU PENULIS UNTUK GameState.
+     Hanya thread GameLoop yang mengubah GameState saat pertandingan.
+     Thread lain hanya menaruh perintah ke antrean (InputQueue).
+     Alasan: mengurangi bagian yang perlu dikunci, tapi bagian yang tetap
+     dipakai bersama (antrean, daftar klien, suara menyerah) memakai
+     sinkronisasi dari Modul 4.
+
+ D5. SEMAK DIFILTER DI SERVER.
+     Snapshot dibuat per tim. Pemain lawan yang tersembunyi tidak ikut
+     dikirim ke tim itu. Jika semua data dikirim lalu disembunyikan di
+     klien, pemain bisa curang dengan membaca paket.
+     (Dokumen Aturan bagian 13: visibilitas hanya tampilan, tapi data yang
+     tidak boleh dilihat tidak perlu dikirim.)
+
+ D6. NOMOR DIHITUNG ULANG, TIDAK DIGESER.
+     Nomor Pemain Luar tidak disimpan sebagai angka yang di-increment atau
+     di-decrement. Yang disimpan adalah exitTick (kapan terakhir keluar
+     benteng). Nomor dihitung ulang tiap akhir tick dari urutan exitTick
+     terbaru. Ini otomatis memenuhi aturan R1 sampai R4 di Dokumen Aturan
+     bagian 8 dan mencegah bug pergeseran nomor.
+
+ D7. WAKTU DALAM SATUAN TICK.
+     Timer reveal semak, batas waktu pertandingan, dan exitTick memakai
+     hitungan tick, bukan jam sistem. Hasilnya bisa diulang persis
+     (berguna untuk tes dan replay).
+
+ D8. LAN DULU.
+     Internet publik (NAT, port forwarding) tidak dibahas. Sesuai catatan
+     bagian 19 Dokumen Aturan (online/LAN dibahas saat implementasi).
+
+
+==============================================================================
+3. STRUKTUR PROJECT DAN DAFTAR KELAS
+==============================================================================
+Satu project, beberapa package:
+
+  benteng/
+    common/     dipakai server dan klien
+      Team.java            enum { Z, X }
+      Status.java          enum { BENTENG, LUAR, MANTAN, TAHANAN }
+      Player.java          data satu pemain
+      Shape*.java          Circle, Rect, fungsi sentuh (intersects)
+      GameConfig.java      parameter (lihat bagian 4)
+      MapData.java         hasil baca file map
+      Snapshot.java        isi satu snapshot
+      PacketCodec.java     encode/decode paket UDP (DataStream)
+      Protocol.java        konstanta pesan TCP
+
+    io/         Modul 1 dan 2
+      MapLoader.java       baca map dari file (BufferedReader)
+      ConfigLoader.java    baca konfigurasi (Properties / Scanner)
+      MatchLogger.java     tulis log (PrintWriter)
+      ResultStore.java     simpan hasil pertandingan
+      MapDownloader.java   unduh map dari URL (URLConnection)
+      ReplayWriter.java    tulis snapshot biner (DataOutputStream)
+      ReplayReader.java    baca ulang (DataInputStream)
+
+    server/
+      GameServer.java      main server, membuka port
+      TcpAcceptor.java     thread: accept() klien baru
+      ClientHandler.java   thread per klien (TCP)
+      UdpReceiver.java     thread: terima paket input
+      UdpBroadcaster.java  kirim snapshot per tim
+      InputQueue.java      antrean perintah (sinkron)
+      ClientRegistry.java  daftar klien (sinkron)
+      SurrenderVote.java   hitung suara menyerah (sinkron)
+      GameState.java       seluruh keadaan permainan
+      RuleEngine.java      pemrosesan satu tick (bagian 5)
+      BushVisibility.java  status reveal semak dan filter tampilan
+      GameLoop.java        thread: 30 tick per detik
+      TimeBroadcaster.java thread daemon: kirim sisa waktu per detik
+
+    client/
+      GameClient.java      main klien
+      TcpClient.java       koneksi TCP + thread pembaca
+      UdpClient.java       thread kirim input dan thread terima snapshot
+      GamePanel.java       gambar (Swing)
+      InputState.java      arah gerak dari keyboard
+
+    test/
+      RuleScenarioTest.java   skenario dari Dokumen Aturan
+      RaceDemo.java           demo race condition (Modul 4)
+      DeadlockDemo.java       demo deadlock dan perbaikannya (Modul 4)
+      BotClient.java          klien tanpa tampilan untuk uji jaringan
+
+Folder data di samping program:
+  maps/       file map (.txt)
+  config/     game.properties
+  logs/       log pertandingan
+  results/    results.csv
+  replays/    file .rep
+
+
+==============================================================================
+4. MODEL DATA DAN PARAMETER AWAL
+==============================================================================
+4.1 Player (server)
+    int     id
+    String  name
+    Team    team
+    Status  status            BENTENG / LUAR / MANTAN / TAHANAN
+    int     number            0, 1..k, atau T (dihitung ulang tiap tick)
+    long    exitTick          tick terakhir keluar benteng (untuk nomor)
+    float   x, y              posisi tengah hitbox
+    byte    dirX, dirY        arah terakhir dari klien (-1, 0, 1)
+    int     lastInputSeq      nomor urut input terakhir yang diterima
+    InetSocketAddress udpAddr alamat UDP klien (diisi saat handshake)
+
+4.2 Bentuk hitbox (pilihan implementasi)
+    - Pemain       : lingkaran, radius PLAYER_RADIUS.
+    - Benteng      : lingkaran (sesuai istilah "diameter" di Dokumen Aturan).
+    - Penjara      : persegi panjang.
+    - Semak        : persegi panjang.
+    - Tembok       : persegi panjang.
+    "Menyentuh" = lingkaran pemain bersinggungan atau bertumpuk dengan
+    bentuk lain (jarak <= jumlah radius, atau jarak ke persegi <= radius).
+    "Sepenuhnya di dalam semak" = seluruh lingkaran pemain berada di dalam
+    persegi semak (untuk Mekanik B, Dokumen Aturan 13.4).
+
+4.3 Parameter awal (config/game.properties)
+    CATATAN: semua angka berikut HANYA nilai awal untuk prototipe. Dokumen
+    Aturan bagian 19 menyatakan angka konkret ditentukan lewat playtest.
+
+    tick.rate            = 30       tick per detik
+    snapshot.rate        = 15       snapshot per detik (tiap 2 tick)
+    input.rate           = 30       paket input per detik
+    player.radius        = 12       piksel
+    player.speed         = 140      piksel per detik
+    reveal.seconds       = 2        (nilai dari Dokumen Aturan 13.3)
+    tcp.port             = 5000
+    udp.port             = 5001
+    map.width / height   = 1600 / 900
+    mode.time            = 0        0 = tanpa batas, selain itu detik
+    score.weight.prison  = 2        (bobot tahanan, harus > bobot tangkap)
+    score.weight.capture = 1
+    fortress.radius.base = 70       lalu bertambah per pemain (4.4)
+    prison.size.base     = 120      lalu bertambah per pemain (4.4)
+    udp.timeout.ms       = 3000     tanpa input UDP selama ini, arah dianggap 0
+
+4.4 Skala per jumlah pemain (Dokumen Aturan bagian 15)
+    n = jumlah pemain per tim.
+    fortressRadius = fortress.radius.base + 6 * n
+    prisonWidth, prisonHeight = prison.size.base + 15 * n
+    (angka 6 dan 15 adalah tebakan awal; atur lewat config)
+
+4.5 T (nomor tahanan)
+    T = jumlah semua pemain kedua tim + 1 (Dokumen Aturan bagian 2).
+    Dihitung sekali saat pertandingan mulai.
+
+
+==============================================================================
+5. FASE 0 - INTI LOGIKA (TANPA JARINGAN)
+==============================================================================
+Kerjakan dan uji bagian ini LEBIH DULU, sebelum modul mana pun. Seluruh
+kelas di sini tidak memakai socket, thread, atau file. Hanya data dan
+aturan. Alasannya: kalau aturan salah, jaringan sebaik apa pun tidak
+menolong, dan bug lebih mudah dicari tanpa jaringan.
+
+5.1 Pipeline satu tick (RuleEngine.tick)
+    Mengikuti Dokumen Aturan bagian 12.2 persis.
+
+    void tick(long tick) {
+      // 1. Terapkan perintah dari antrean (arah gerak, menyerah)
+      applyCommands();
+
+      // 2. Gerakkan pemain. Tembok menghalangi, tahanan dikurung di penjara
+      movePlayers();
+
+      // 3. Foto kondisi SEBELUM tick (status dan nomor semua pemain)
+      Frozen pre = freeze(players);
+
+      // 4. Deteksi kontak hitbox dengan posisi baru
+      Contacts c = detectContacts();
+
+      // 5. Hitung kejadian dari foto "pre" (belum ada yang diubah)
+      Set<Team> menang   = findWinners(pre, c);
+      List<Capture> tangkap = findCaptures(pre, c);
+      Set<Player> bebas  = findLiberations(pre, c);
+
+      // 6. Terapkan sekaligus
+      if (!menang.isEmpty()) { endGame(menang); return; }  // Menang > lainnya
+      applyCaptures(tangkap);           // Tertangkap
+      applyLiberations(bebas, tangkap); // Dibebaskan (kalah dari Tertangkap)
+      updateFortressContact();          // keluar/masuk benteng
+      renumber();                       // nomor dihitung ulang
+
+      // 7. Semak, skor, waktu
+      bush.update(tick, players);
+      checkTimeUp(tick);
+    }
+
+5.2 Aturan tiap langkah (rujukan ke Dokumen Aturan)
+
+    findWinners (bagian 11)
+      Pemain pre.status != TAHANAN yang lingkarannya menyentuh benteng
+      lawan -> timnya menang.
+      Jika kedua tim terpenuhi di tick yang sama -> SERI (kasus K5).
+
+    findCaptures (bagian 9.1)
+      Untuk tiap pasangan (a, b) dari tim berbeda yang bersentuhan:
+        - keduanya pre.status != TAHANAN
+        - pre.number(a) < pre.number(b)  ->  b tertangkap oleh a
+        - nomor sama -> tidak terjadi apa-apa
+      Satu korban yang disentuh dua penangkap sekaligus hanya dihitung
+      SATU penangkapan (penangkapnya pasti satu tim).
+
+    findLiberations (bagian 10)
+      a. Pemain p berstatus TAHANAN (pre) menjadi "benih" jika disentuh
+         teman satu tim yang pre.status != TAHANAN.
+      b. Pemain p dikeluarkan dari perhitungan ("batal") jika disentuh
+         lawan yang pre.status != TAHANAN dan pre.number < T.
+         Lawan berstatus MANTAN (nomor T) tidak membatalkan.
+      c. Dari tiap benih yang tidak batal, telusuri tetangga yang juga
+         TAHANAN dan bersentuhan (BFS). Anggota batal tidak dilewati
+         (rantai putus, bagian 10.3).
+      d. Hasilnya = himpunan pemain yang dibebaskan.
+
+    applyCaptures (bagian 9.2)
+      - Pindahkan korban ke titik acak di penjara tim penangkap.
+        Titik acak tidak boleh bertumpuk dengan lingkaran pemain bebas
+        (percobaan acak maksimal 50 kali, lalu ambil titik dengan tumpang
+        tindih paling kecil agar program tidak macet).
+      - status = TAHANAN, number = T.
+      - Tambah hitungan penangkapan tim penangkap +1 (hanya jika korban
+        sebelumnya bukan tahanan, sudah terjamin dari findCaptures).
+
+    applyLiberations
+      - Anggota himpunan bebas yang TIDAK ada di daftar korban tick ini
+        menjadi MANTAN (number tetap T).
+      - Prioritas Tertangkap > Dibebaskan sudah dijaga oleh langkah (b)
+        di findLiberations. Kasus K7 (pembebas ikut tertangkap) tetap
+        berlaku karena seluruh hitungan memakai foto "pre".
+
+    updateFortressContact (bagian 8.3, R1 dan R2)
+      Untuk pemain yang TIDAK tertangkap pada tick ini:
+        - menyentuh benteng sendiri -> status BENTENG, number 0
+          (juga untuk MANTAN yang kembali ke benteng)
+        - tidak menyentuh dan status BENTENG -> status LUAR,
+          exitTick = tick sekarang
+      Kasus K8 (sentuh benteng sendiri bersamaan dengan tertangkap):
+      tertangkap menang, karena penangkapan dihitung dari foto "pre".
+
+    renumber (bagian 8, prinsip D6)
+      void renumber() {
+        List<Player> luar = new ArrayList<Player>();
+        for (Player p : players) if (p.status == Status.LUAR) luar.add(p);
+        // exitTick terbaru di depan
+        Collections.sort(luar, new Comparator<Player>() {
+          public int compare(Player a, Player b) {
+            return Long.compare(b.exitTick, a.exitTick);
+          }
+        });
+        int no = 0;
+        long last = -1;
+        for (Player p : luar) {
+          if (p.exitTick != last) { no++; last = p.exitTick; }
+          p.number = no;   // exitTick sama -> nomor sama (kasus K9)
+        }
+        for (Player p : players) {
+          if (p.status == Status.BENTENG) p.number = 0;
+          if (p.status == Status.MANTAN || p.status == Status.TAHANAN)
+            p.number = T;
+        }
+      }
+
+5.3 Kelas yang dibuat di fase ini
+    Team, Status, Player, Circle, Rect, MapData (diisi manual dulu),
+    GameState, RuleEngine, BushVisibility, ScoreBoard.
+
+5.4 Deliverable dan kriteria selesai
+    [ ] RuleScenarioTest menjalankan skenario bagian 13 dan semuanya lolos.
+    [ ] Tabel nomor 3v3 (Dokumen Aturan 8.4) menghasilkan angka identik di
+        setiap langkah.
+    [ ] Skenario 2v2 (Dokumen Aturan bagian 16) berakhir "TIM X MENANG".
+
+
+==============================================================================
+6. FASE 1 - MODUL 1: STREAM I/O
+==============================================================================
+Konsep dari modul: InputStream/OutputStream, Reader/Writer, buffered
+stream, PrintWriter, flush(), try-with-resources.
+
+6.1 Yang dibangun
+
+    a. MapLoader (BufferedReader + FileReader)
+       Membaca file map teks baris per baris (format di lampiran 16.1).
+       Baris kosong dan baris berawalan '#' diabaikan.
+
+       static MapData load(String path) throws IOException {
+         MapData m = new MapData();
+         try (BufferedReader br = new BufferedReader(
+                 new InputStreamReader(new FileInputStream(path), "UTF-8"))) {
+           String line;
+           while ((line = br.readLine()) != null) {
+             line = line.trim();
+             if (line.isEmpty() || line.startsWith("#")) continue;
+             String[] t = line.split("\\s+");
+             switch (t[0]) {
+               case "SIZE":     m.w = parseInt(t[1]); m.h = parseInt(t[2]); break;
+               case "FORTRESS": m.addFortress(t); break;
+               case "PRISON":   m.addPrison(t);   break;
+               case "BUSH":     m.addBush(t);     break;
+               case "WALL":     m.addWall(t);     break;
+               default: throw new IOException("Baris tidak dikenal: " + line);
+             }
+           }
+         }
+         return m;
+       }
+
+       Validasi setelah baca (melempar pesan jelas jika gagal):
+         - ada tepat 2 FORTRESS (Z dan X) dan 2 PRISON (Z dan X)
+         - jarak antar benteng > 2 x radius pemain + toleransi, agar dua
+           pemain 0 lawan tidak mungkin bersentuhan (Dokumen Aturan 15.1)
+         - benteng dan penjara tidak keluar dari ukuran map
+
+    b. ConfigLoader
+       Membaca config/game.properties dengan java.util.Properties yang
+       dibungkus Reader (alternatif: Scanner(File) untuk format sederhana).
+       Nilai yang tidak ada memakai nilai bawaan dari bagian 4.3.
+
+    c. MatchLogger (PrintWriter + BufferedWriter + FileWriter)
+       Menulis log kejadian ke logs/match-<waktu>.log. Mode append.
+       Format satu baris: [tick=123] JENIS detail
+
+         [tick=0]   START mode=0 players=6 T=7
+         [tick=210] EXIT Z1 number=1
+         [tick=480] CAPTURE X1->Z3 victimNumber=3
+         [tick=533] FREE Z3,Z4 chain=2
+         [tick=900] WIN team=X reason=TOUCH player=X2
+
+       flush() dipanggil setelah baris kejadian penting (CAPTURE, FREE, WIN,
+       END) dan tiap detik untuk baris biasa. Alasan: sesuai materi
+       "flush() penting untuk logging dan komunikasi real-time", log tidak
+       hilang jika program berhenti mendadak.
+
+    d. ResultStore
+       Menambah satu baris ke results/results.csv saat pertandingan selesai:
+       waktu,map,mode,jumlahPemain,pemenang,alasan,skorZ,skorX,durasiDetik
+
+6.2 Konsep modul yang harus terlihat di kode
+    [ ] try-with-resources pada semua stream
+    [ ] BufferedReader untuk baca, PrintWriter untuk tulis
+    [ ] flush() di tempat yang tepat
+    [ ] Encoding UTF-8 eksplisit
+    [ ] Penanganan IOException yang memberi pesan jelas
+
+6.3 Kriteria selesai
+    [ ] Map contoh dimuat dan dicetak ulang sebagai ringkasan (jumlah semak,
+        tembok, ukuran benteng).
+    [ ] Map dengan benteng terlalu dekat ditolak dengan pesan jelas.
+    [ ] Menjalankan skenario bagian 13 menghasilkan file log yang isinya
+        cocok dengan urutan kejadian di skenario.
+    [ ] Setelah satu pertandingan, results.csv bertambah tepat satu baris.
+
+
+==============================================================================
+7. FASE 2 - MODUL 2: URL, URLCONNECTION, DATASTREAM
+==============================================================================
+Konsep dari modul: DataInputStream/DataOutputStream (urutan baca = urutan
+tulis), URL (getProtocol/getHost/getPath), URLConnection, InputStreamReader,
+download file dengan FileOutputStream.
+
+7.1 Bagian A - DataStream untuk format biner
+
+    PacketCodec dan ReplayWriter memakai DataOutputStream; PacketCodec dan
+    ReplayReader memakai DataInputStream. Dipakai lagi di Fase 6 (UDP).
+
+    Aturan emas: urutan field saat membaca HARUS sama dengan saat menulis.
+    Karena itu seluruh format ditulis di SATU tempat (PacketCodec), dengan
+    pasangan encode() dan decode() bersebelahan.
+
+    Contoh (snapshot, format lengkap ada di lampiran 16.3):
+
+      static byte[] encodeSnapshot(Snapshot s) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(256);
+        DataOutputStream out = new DataOutputStream(bos);
+        out.writeByte(2);                 // tipe: snapshot
+        out.writeInt(s.snapSeq);
+        out.writeInt(s.tick);
+        out.writeByte(s.players.size());
+        for (PlayerView p : s.players) {
+          out.writeByte(p.id);
+          out.writeFloat(p.x);
+          out.writeFloat(p.y);
+          out.writeByte(p.status);
+          out.writeByte(p.number);
+        }
+        out.writeShort(s.capturesZ);
+        out.writeShort(s.capturesX);
+        out.flush();
+        return bos.toByteArray();
+      }
+
+      static Snapshot decodeSnapshot(byte[] data, int len) throws IOException {
+        DataInputStream in = new DataInputStream(
+            new ByteArrayInputStream(data, 0, len));
+        in.readByte();                    // tipe sudah dicek pemanggil
+        Snapshot s = new Snapshot();
+        s.snapSeq = in.readInt();
+        s.tick    = in.readInt();
+        int n = in.readByte();
+        for (int i = 0; i < n; i++) {
+          PlayerView p = new PlayerView();
+          p.id = in.readByte();  p.x = in.readFloat();  p.y = in.readFloat();
+          p.status = in.readByte();  p.number = in.readByte();
+          s.players.add(p);
+        }
+        s.capturesZ = in.readShort();
+        s.capturesX = in.readShort();
+        return s;
+      }
+
+    ReplayWriter: tiap snapshot yang dikirim server juga ditulis ke
+    replays/<waktu>.rep dengan DataOutputStream(BufferedOutputStream(
+    FileOutputStream)), diawali header (versi format, jumlah pemain, nama map).
+    ReplayReader membacanya dan mengirim ke GamePanel untuk diputar ulang.
+    Replay bersifat bonus; tidak wajib untuk lolos Fase 7.
+
+7.2 Bagian B - URL dan URLConnection untuk MapDownloader
+
+    Fungsi: mengunduh daftar map (maps/index.txt di server web) dan file map
+    yang belum ada di folder maps/ lokal. Pola yang sama dengan Percobaan 3
+    (DownloadFile) di Modul 2.
+
+    Langkah:
+      1. Buat URL dari alamat index (alamat diisi di game.properties:
+         map.index.url). Periksa url.getProtocol() hanya "https" atau "http",
+         dan tampilkan getHost() ke pemain sebelum mengunduh.
+      2. url.openConnection(), setConnectTimeout(5000), setReadTimeout(5000).
+      3. Baca index lewat BufferedReader(InputStreamReader(getInputStream(),
+         "UTF-8")). Satu baris index: <namaFile> <versi>.
+      4. Bandingkan dengan file lokal. Untuk yang belum ada atau versinya
+         lebih baru, unduh dengan InputStream -> FileOutputStream (buffer
+         8192 byte).
+      5. Unduh ke file sementara (.tmp), pindah ke nama akhir hanya jika
+         sukses, agar file setengah jadi tidak pernah dipakai.
+      6. Setelah unduh, jalankan MapLoader + validasi (6.1a). Map yang
+         tidak lolos validasi dihapus.
+
+    Jika offline atau gagal: tampilkan pesan, pakai map bawaan di folder
+    maps/. Game TIDAK boleh berhenti hanya karena unduhan gagal.
+
+    Penanganan exception (dua yang disebut modul):
+      MalformedURLException -> "Alamat map tidak valid"
+      IOException           -> "Tidak bisa terhubung, memakai map lokal"
+
+    Catatan: ini fitur pendukung. Server game tidak bergantung padanya.
+    Isi alamat map.index.url dengan alamat sendiri (misalnya file mentah di
+    repositori GitHub); di dokumen ini alamatnya dikosongkan.
+
+7.3 Kriteria selesai
+    [ ] encode lalu decode snapshot menghasilkan data identik
+        (tes unit: ratusan snapshot acak).
+    [ ] Jika urutan field sengaja dibalik di decode, tes gagal (membuktikan
+        tes bermakna).
+    [ ] MapDownloader mengunduh minimal satu map dari URL uji, atau menolak
+        dengan pesan jelas jika URL salah, dan tidak crash saat offline.
+    [ ] File .tmp tidak tertinggal setelah unduhan gagal.
+
+
+==============================================================================
+8. FASE 3 - MODUL 3: THREAD
+==============================================================================
+Konsep dari modul: extends Thread / implements Runnable, siklus hidup,
+sleep, join, daemon thread, thread pool.
+
+8.1 Daftar thread
+
+  SERVER
+    main            membaca config, memuat map, membuat thread lain
+    TcpAcceptor     loop accept(); tiap klien baru -> buat ClientHandler
+    ClientHandler   satu thread per klien: baca perintah TCP (blocking)
+    UdpReceiver     loop receive(); taruh input ke InputQueue
+    GameLoop        satu-satunya thread yang mengubah GameState
+    TimeBroadcaster daemon; kirim sisa waktu tiap 1 detik lewat TCP
+
+  KLIEN
+    main / EDT      Swing: gambar dan tangkap keyboard
+    TcpClient       thread pembaca baris TCP
+    UdpReceiver     thread terima snapshot -> simpan ke "snapshot terbaru"
+    InputSender     thread kirim arah gerak 30 kali per detik
+
+  Pemakaian Runnable: kelas yang sudah extends kelas lain (contoh: panel
+  Swing) memakai implements Runnable, sisanya boleh extends Thread.
+  Setiap thread diberi nama (new Thread(r, "GameLoop")) agar log dan debug
+  mudah dibaca (pola getName() dari Modul 3).
+
+8.2 GameLoop (inti fase ini)
+    Tidak cukup memakai Thread.sleep(33) biasa karena waktu proses tick
+    ikut menambah jeda sehingga lama-lama lebih lambat dari 30 tick per
+    detik. Pakai jadwal absolut:
+
+      public void run() {
+        final long tickNanos = 1000000000L / config.tickRate;
+        long next = System.nanoTime();
+        while (running) {
+          engine.tick(tickCounter.get());
+          tickCounter.incrementAndGet();
+          if (tickCounter.get() % snapshotEvery == 0) broadcaster.send(state);
+          next += tickNanos;
+          long sleepMs = (next - System.nanoTime()) / 1000000L;
+          if (sleepMs > 0) {
+            try { Thread.sleep(sleepMs); }
+            catch (InterruptedException e) { return; }
+          } else {
+            next = System.nanoTime();   // tertinggal, kejar tanpa menumpuk
+          }
+        }
+      }
+
+8.3 Siklus hidup yang dirancang
+    - Thread dibuat saat server dimulai atau saat klien terhubung.
+    - Thread berhenti dengan variabel volatile boolean running, lalu
+      interrupt() untuk membangunkan thread yang sedang sleep atau
+      blocking.
+    - Saat server berhenti: matikan flag, tutup socket (agar accept() dan
+      receive() yang blocking keluar), lalu join() tiap thread dengan batas
+      waktu.
+    - TimeBroadcaster dan MatchLogger flusher dijadikan daemon
+      (setDaemon(true)) karena hanya pekerja latar belakang.
+
+8.4 Thread pool
+    ClientHandler memakai thread biasa (sesuai pola modul). Jika nanti ingin
+    dirapikan, ganti dengan ExecutorService.newCachedThreadPool(). Bukan
+    syarat prototipe.
+
+8.5 Uji tanpa jaringan (BotThread)
+    Buat BotThread (implements Runnable) yang menaruh arah gerak acak ke
+    InputQueue 30 kali per detik. Jalankan GameLoop + 6 BotThread di satu
+    program: ini mensimulasikan banyak "klien" tanpa socket, dan sudah
+    memakai thread, sleep, join.
+
+8.6 Kriteria selesai
+    [ ] GameLoop mencapai rata-rata 30 tick per detik selama 60 detik
+        (hitung dan cetak tick aktual per detik).
+    [ ] 6 BotThread berjalan; log menunjukkan tangkap dan bebas terjadi
+        tanpa error.
+    [ ] Menghentikan server membuat semua thread berhenti bersih
+        (tidak ada thread non-daemon yang menggantung).
+    [ ] Setiap thread punya nama yang terbaca di log.
+
+
+==============================================================================
+9. FASE 4 - MODUL 4: SINKRONISASI
+==============================================================================
+Konsep dari modul: race condition, synchronized (block dan method), Lock,
+atomic, deadlock dan urutan penguncian yang konsisten.
+
+9.1 Data bersama dan perlindungannya
+
+ DATA                    DITULIS OLEH               DIBACA OLEH          PERLINDUNGAN
+ ----------------------  -------------------------  -------------------  ------------------------
+ InputQueue (perintah)   UdpReceiver, ClientHandler GameLoop             synchronized pada satu
+                                                                         objek kunci (inputLock);
+                                                                         GameLoop menukar buffer
+ ClientRegistry          TcpAcceptor,               UdpBroadcaster,      synchronized(registry)
+ (daftar klien)          ClientHandler (keluar)     TimeBroadcaster      atau CopyOnWriteArrayList
+ SurrenderVote           ClientHandler              GameLoop             synchronized method
+ tickCounter             GameLoop                   TimeBroadcaster      AtomicLong
+ running (flag)          main                       semua thread         volatile
+ Snapshot terbaru        UdpReceiver (klien)        EDT Swing            volatile referensi ke
+ (di klien)                                                              objek yang tidak diubah
+ GameState               HANYA GameLoop             GameLoop (+ filter   tanpa kunci (prinsip D4);
+                                                    snapshot, di thread  tidak boleh diakses thread
+                                                    yang sama)           lain saat pertandingan
+
+9.2 InputQueue (menghindari kunci lama di dalam GameLoop)
+
+    class InputQueue {
+      private final Object lock = new Object();
+      private List<Command> buffer = new ArrayList<Command>();
+
+      void add(Command c) {
+        synchronized (lock) { buffer.add(c); }
+      }
+
+      List<Command> drain() {           // dipanggil GameLoop tiap tick
+        synchronized (lock) {
+          List<Command> out = buffer;
+          buffer = new ArrayList<Command>();
+          return out;                   // penukaran cepat, kunci sebentar
+        }
+      }
+    }
+
+    GameLoop memproses isi "out" tanpa memegang kunci, jadi UdpReceiver
+    tidak terblokir saat tick sedang berjalan.
+
+9.3 SurrenderVote (kunci "critical section" yang nyata)
+
+    Aturan: lebih dari 50% anggota satu tim (Dokumen Aturan 14.3).
+
+    class SurrenderVote {
+      private final int[] teamSize = new int[2];
+      private final Set<Integer>[] voters = ...;   // satu set per tim
+
+      synchronized boolean vote(Team t, int playerId) {
+        voters[t.ordinal()].add(playerId);
+        int needed = teamSize[t.ordinal()] / 2 + 1;
+        return voters[t.ordinal()].size() >= needed;
+      }
+    }
+
+    Memakai Set pemain (bukan counter biasa) agar satu pemain yang menekan
+    dua kali tidak dihitung dua kali. Tanpa synchronized, dua pemain yang
+    menekan bersamaan bisa menghasilkan hitungan salah (race condition).
+
+9.4 Aturan urutan penguncian (mencegah deadlock)
+    Jika suatu bagian memerlukan lebih dari satu kunci, SELALU ambil dengan
+    urutan tetap:
+
+        1) lobbyLock      2) registryLock      3) inputLock
+
+    Tidak boleh mengambil kunci bernomor lebih kecil sambil memegang kunci
+    bernomor lebih besar. Ini penerapan pelajaran Modul 4: deadlock terjadi
+    karena urutan kunci terbalik antar thread.
+
+    Aturan tambahan:
+      - Jangan melakukan operasi jaringan yang bisa memblokir (write TCP)
+        sambil memegang kunci. Salin daftar klien dulu di dalam kunci,
+        lepaskan kunci, baru kirim.
+      - Jangan memanggil kode tak dikenal (callback) sambil memegang kunci.
+
+9.5 Demo wajib (di folder test/)
+    RaceDemo.java
+      Dua thread menambah skor penangkapan bersama 100.000 kali tanpa
+      sinkronisasi, hasilnya hampir pasti kurang dari 200.000 (bukti race).
+      Versi kedua memakai synchronized atau AtomicInteger -> tepat 200.000.
+      Ini meniru NoSynchronizationDemo dan SyncronizationDemo di Modul 4.
+
+    DeadlockDemo.java
+      Dua thread mengunci lobbyLock dan registryLock dengan urutan terbalik
+      -> program membeku. Versi perbaikan memakai urutan dari 9.4 -> lancar.
+      Jalankan dengan batas waktu agar tidak membekukan tes selamanya.
+
+9.5.1 Catatan: kapan memakai synchronized dan kapan Lock
+    - synchronized cukup untuk semua kebutuhan di atas.
+    - ReentrantLock hanya jika butuh tryLock(timeout) (misalnya untuk
+      mendeteksi kunci yang macet di tes). Opsional.
+
+9.6 Kriteria selesai
+    [ ] RaceDemo menunjukkan hasil salah tanpa sinkronisasi dan hasil benar
+        dengan sinkronisasi.
+    [ ] DeadlockDemo membeku di versi salah dan lancar di versi benar.
+    [ ] Tes SurrenderVote: 100 thread menekan menyerah bersamaan pada tim
+        4 orang -> hasil tepat sekali tercapai ambang 3, tidak lebih,
+        tidak kurang.
+    [ ] Tabel 9.1 dicocokkan dengan kode: tidak ada data bersama yang
+        tidak tercantum di tabel.
+    [ ] Tidak ada operasi socket yang dipanggil di dalam blok synchronized.
+
+
+==============================================================================
+10. FASE 5 - MODUL 5: SOCKET TCP
+==============================================================================
+Konsep dari modul: ServerSocket, Socket, accept() yang memblokir,
+Scanner dan PrintWriter dengan auto-flush, sinyal tutup (**CLOSE**), tutup
+socket di finally, thread baru untuk tiap klien (tantangan modul).
+
+10.1 Peran TCP di game
+    Hal yang tidak boleh hilang dan urutannya penting:
+      - bergabung ke lobby, memilih tim, siap, mulai
+      - tombol menyerah
+      - chat teks
+      - kejadian penting: tertangkap, bebas, menang, waktu habis
+      - sisa waktu dan skor tiap detik
+
+    Format: satu pesan = satu baris teks, kata dipisah spasi (cara kerja
+    Scanner.nextLine dan PrintWriter.println di Modul 5). Daftar lengkap
+    pesan ada di lampiran 16.2.
+
+10.2 Server
+
+    public class GameServer {
+      public static void main(String[] args) throws IOException {
+        ServerSocket ss = new ServerSocket(config.tcpPort);
+        while (running) {
+          Socket link = ss.accept();                  // Langkah 2 modul
+          new ClientHandler(link, registry, ...).start();
+        }
+      }
+    }
+
+    class ClientHandler extends Thread {
+      public void run() {
+        try {
+          Scanner in = new Scanner(link.getInputStream(), "UTF-8");
+          PrintWriter out = new PrintWriter(
+              new OutputStreamWriter(link.getOutputStream(), "UTF-8"), true);
+          String line = in.nextLine();
+          while (!line.equals("BYE")) {          // padanan **CLOSE**
+            handle(line, out);
+            line = in.nextLine();
+          }
+          out.println("BYE");
+        } catch (NoSuchElementException e) {
+          // klien putus tiba-tiba: diperlakukan seperti BYE
+        } catch (IOException e) {
+          log(e);
+        } finally {
+          registry.remove(this);
+          try { link.close(); } catch (IOException ignore) { }
+        }
+      }
+    }
+
+    Hal yang diperhatikan:
+      - nextLine() melempar NoSuchElementException saat klien putus tanpa
+        BYE. Tangkap dan bersihkan (hapus dari registry, tandai pemain
+        terputus).
+      - Setiap baris dari klien divalidasi: kata pertama dikenal, jumlah
+        argumen benar, nilai masuk akal. Baris tidak valid dibalas
+        "ERR <alasan>" dan tidak menjatuhkan server.
+      - Batas panjang satu baris (misalnya 200 karakter) agar tidak ada
+        yang mengirim satu baris sangat panjang.
+      - Hanya host (pemain pertama) yang boleh mengirim START.
+      - Pemain tidak boleh pindah tim atau bergabung setelah pertandingan
+        dimulai.
+
+10.3 Alur lobby
+
+      Klien                          Server
+      -----                          ------
+      connect ---------------------> accept()
+      HELLO Budi ------------------> WELCOME 3 a91f...   (id, token UDP)
+      UDPPORT 51234 ---------------> OK
+      TEAM Z ----------------------> LOBBY ... (disiarkan ke semua)
+      READY -----------------------> LOBBY ...
+      (host) START ----------------> START 3   (hitung mundur 3 detik)
+                                     TIME ... / SCORE ... / EVENT ...
+                                     END WIN_X TOUCH
+      BYE -------------------------> BYE
+
+    Syarat START: tiap tim punya pemain, jumlah kedua tim sama
+    (Dokumen Aturan bagian 4: kedua tim sebaiknya sama banyak; untuk
+    prototipe dijadikan syarat), semua READY.
+
+10.4 Kejadian pertandingan lewat TCP
+    Dikirim ke semua klien saat terjadi, dari thread GameLoop memakai
+    antrean kirim per klien (agar GameLoop tidak terblokir jaringan):
+
+      EVENT CAPTURE <idPenangkap> <idKorban> <tick>
+      EVENT FREE <id1,id2,...> <tick>
+      EVENT SURRENDERVOTE <tim> <suara> <dibutuhkan>
+      END <WIN_Z|WIN_X|DRAW> <TOUCH|SURRENDER|TIMEUP> <skorZ> <skorX>
+
+    Klien memakai EVENT untuk teks pemberitahuan dan efek, tetapi posisi
+    dan status tetap berdasarkan snapshot UDP (sumber kebenaran tampilan).
+    Pesan END adalah penentu akhir permainan di klien.
+
+10.5 Pengiriman tidak boleh menghambat GameLoop
+    Tiap ClientHandler memiliki antrean keluar (LinkedBlockingQueue<String>)
+    dan satu thread penulis kecil, atau PrintWriter dipanggil dari thread
+    pengirim terpisah. GameLoop hanya menaruh pesan ke antrean. Jika satu
+    klien lambat, hanya antrean klien itu yang menumpuk.
+    Batas antrean 500 pesan; jika penuh, klien dianggap bermasalah dan
+    diputus.
+
+10.6 Klien (TcpClient)
+    Socket(host, port); Scanner untuk baca, PrintWriter auto-flush untuk
+    tulis. Thread pembaca terpisah (supaya Swing tidak membeku). Menutup
+    jendela mengirim BYE lalu menutup socket di finally.
+
+10.7 Kriteria selesai
+    [ ] 2 klien terhubung, memilih tim, siap, host menekan START.
+    [ ] Klien ketiga bergabung/keluar di tengah lobby: daftar LOBBY di
+        semua klien selalu sama.
+    [ ] Klien yang dimatikan paksa tidak membuat server error dan
+        ditandai terputus di log.
+    [ ] Pesan sampah dari klien (baris acak, baris panjang) dibalas ERR,
+        server tetap hidup.
+    [ ] Tombol menyerah: pada tim 2 orang, 1 suara tidak mengakhiri
+        permainan, 2 suara mengakhiri dengan END ... SURRENDER.
+
+
+==============================================================================
+11. FASE 6 - MODUL 6: SOCKET UDP
+==============================================================================
+Konsep dari modul: DatagramSocket, DatagramPacket, receive() yang
+memblokir, mengambil alamat pengirim dari paket, UDP tidak menjamin
+sampai atau urutan, acknowledgment manual (tantangan modul).
+
+11.1 Peran UDP di game
+    - Klien -> Server: arah gerak (30 kali per detik).
+    - Server -> Klien: snapshot posisi (15 kali per detik, per tim).
+    Format biner di lampiran 16.3, dibuat dengan PacketCodec (Fase 2).
+
+11.2 Pendaftaran alamat UDP (handshake sederhana)
+    Server perlu tahu ke mana mengirim snapshot, tanpa koneksi permanen.
+
+      1. Saat HELLO lewat TCP, server membuat token acak (int) dan
+         mengirim WELCOME <id> <token>.
+      2. Klien membuka DatagramSocket(), lalu mengirim paket HELLO UDP
+         berisi token tiap 500 ms sampai menerima snapshot pertama.
+         (Ini ack manual ala tantangan Modul 6: kirim ulang sampai ada
+         balasan.)
+      3. UdpReceiver di server mencocokkan token dengan pemain, lalu
+         menyimpan inPacket.getAddress() dan inPacket.getPort() sebagai
+         alamat UDP pemain itu.
+      4. Paket UDP dengan token tidak dikenal diabaikan.
+      5. Jika pemain mengirim dari alamat baru, alamat diperbarui (pindah
+         jaringan tidak mematikan sesi).
+
+11.3 Server
+
+    class UdpReceiver extends Thread {
+      public void run() {
+        byte[] buf = new byte[512];
+        DatagramPacket in = new DatagramPacket(buf, buf.length);
+        while (running) {
+          try {
+            socket.receive(in);                           // blocking
+            Packet p = PacketCodec.decode(in.getData(), in.getLength());
+            Player pl = registry.findByToken(p.token);
+            if (pl == null) continue;                     // token asing
+            pl.udpAddr = new InetSocketAddress(in.getAddress(), in.getPort());
+            if (p.type == INPUT && p.seq > pl.lastInputSeq) {
+              pl.lastInputSeq = p.seq;
+              queue.add(new MoveCommand(pl.id, p.dirX, p.dirY));
+            }
+          } catch (IOException e) {
+            if (running) log(e);
+          }
+        }
+      }
+    }
+
+    Catatan: DatagramPacket harus dikembalikan ke panjang buffer penuh
+    sebelum receive berikutnya (in.setLength(buf.length)) agar paket
+    panjang tidak terpotong oleh paket pendek sebelumnya. Ini jebakan
+    umum UDP di Java.
+
+11.4 Snapshot per tim (UdpBroadcaster)
+    Untuk tiap tim: bangun daftar pemain yang BOLEH dilihat tim itu
+    (BushVisibility.visibleTo(team)): semua anggota timnya + lawan yang
+    terlihat menurut Dokumen Aturan bagian 13. Encode sekali per tim, kirim
+    ke tiap anggota tim lewat datagram yang sama isinya.
+    Ukuran snapshot 10 pemain sekitar 130 byte, jauh di bawah batas aman
+    sekitar 512 byte. Tidak perlu pemecahan paket.
+
+11.5 Menangani sifat UDP
+    Hilang      -> abaikan; snapshot berikutnya menggantikan (D3).
+    Terlambat   -> klien membuang snapshot dengan snapSeq <= yang terakhir
+                   diproses.
+    Duplikat    -> sama, dibuang oleh snapSeq.
+    Klien diam  -> jika tidak ada input UDP selama udp.timeout.ms, server
+                   menganggap arah (0,0) agar pemain tidak "berlari
+                   sendiri" terus.
+    Server mati -> klien yang tidak menerima snapshot 5 detik menampilkan
+                   "koneksi hilang" dan menunggu kabar dari TCP.
+
+11.6 Klien (UdpClient)
+    - Thread InputSender: tiap 33 ms kirim paket INPUT (token, seq, dx, dy).
+      seq selalu naik.
+    - Thread UdpReceiver: receive() snapshot, cek snapSeq, simpan ke
+      variabel volatile "latest" (objek Snapshot yang tidak diubah lagi).
+    - Swing Timer 60 fps membaca "latest" dan menggambar. Boleh
+      interpolasi sederhana antar dua snapshot terakhir; boleh juga tidak
+      (prototipe).
+
+11.7 Kriteria selesai
+    [ ] Handshake: klien yang memulai UDP lebih lambat dari TCP tetap
+        mendapat snapshot setelah beberapa percobaan HELLO.
+    [ ] Mengirim paket sampah ke port UDP server tidak menjatuhkan server.
+    [ ] Simulasi kehilangan paket 20% (buang acak paket di sisi kirim,
+        opsi debug): permainan tetap berjalan wajar.
+    [ ] Snapshot untuk Tim X tidak berisi pemain Tim Z yang bersembunyi di
+        semak (diperiksa dengan membongkar paket di tes).
+    [ ] Dua klien di LAN bergerak dan terlihat saling bergerak.
+
+
+==============================================================================
+12. FASE 7 - KLIEN MINIMAL DAN INTEGRASI
+==============================================================================
+12.1 GamePanel (Swing, gambar sederhana)
+    Hanya bentuk dasar, tanpa gambar bagus:
+      - benteng : lingkaran berwarna tim
+      - penjara : persegi bergaris putus warna tim pemilik
+      - semak   : persegi hijau transparan
+      - tembok  : persegi abu-abu
+      - pemain  : lingkaran warna tim, nomor di tengah (0, 1..k, atau T)
+      - pemain yang tersembunyi tidak digambar (tidak dikirim server)
+      - bar kecil: skor, sisa waktu, suara menyerah
+    Kontrol: tombol panah atau WASD untuk arah; tombol "Menyerah".
+    Pembaruan komponen Swing hanya dari EDT
+    (SwingUtilities.invokeLater) agar tidak ada masalah visibilitas antar
+    thread (Modul 4).
+
+12.2 BotClient (uji tanpa orang)
+    Klien tanpa tampilan yang melakukan TCP + UDP sungguhan dan bergerak
+    acak atau mengejar lawan terdekat. Dipakai untuk uji beban dan uji
+    integrasi: 1 server + 9 bot (5v5, satu slot untuk manusia).
+
+12.3 Skenario integrasi
+    I1. Dua klien (1v1): bermain sampai ada yang menyentuh benteng lawan.
+    I2. 2v2 dengan bot: tangkap, penjara, bebas, rantai terjadi dan tampil
+        sama di semua layar.
+    I3. Mode berbatas waktu 2 menit: berakhir dengan skor sesuai rumus
+        Dokumen Aturan 14.2 dan hasil tercatat di results.csv.
+    I4. Menyerah: 2v2 butuh 2 suara.
+    I5. Semak: pemain bersembunyi, lawan menyentuh tepi semak, pemain
+        tampil 2 detik setelah sentuhan terakhir lepas.
+    I6. Satu klien dimatikan paksa di tengah permainan: server dan klien
+        lain tetap jalan.
+
+12.4 Kriteria selesai prototipe
+    [ ] I1 sampai I6 lolos.
+    [ ] Log pertandingan dapat dibaca dan cocok dengan kejadian di layar.
+    [ ] Tidak ada exception tak tertangani selama 10 menit bermain dengan
+        6 sampai 10 klien (termasuk bot).
+
+
+==============================================================================
+13. RENCANA PENGUJIAN (DITURUNKAN DARI DOKUMEN ATURAN)
+==============================================================================
+Dokumen Aturan sudah berisi contoh lengkap. Jadikan tiap contoh satu tes
+otomatis. Tes ini berjalan di RuleScenarioTest tanpa jaringan: atur posisi
+pemain secara manual, panggil tick(), periksa status dan nomor.
+
+ KODE   SUMBER (Dokumen Aturan)         YANG DIUJI
+ -----  ------------------------------  -------------------------------------
+ T-01   8.4 tabel 3v3 langkah 1-12      nomor tiap langkah sama persis
+ T-02   9.4 contoh 1-6                  tangkap berdasar nomor; nomor sama;
+                                        kontak tidak berantai
+ T-03   10.5 contoh A-D                 bebas sederhana, rantai, rantai putus
+ T-04   11 contoh                       menang vs tertangkap satu tick
+ T-05   12.3 contoh 1-2                 saling menangkap satu tick; tahanan
+                                        disentuh teman dan lawan
+ T-06   13.6 contoh 1-5                 reveal semak, timer 2 detik berhenti
+                                        dan mulai ulang, teman tidak memicu,
+                                        hitbox menonjol, tangkap saat
+                                        tersembunyi
+ T-07   14.2 contoh skor                skor 9 lawan 6 dan 7 lawan 3
+ T-08   14.3 tabel menyerah             ambang 1,2,2,3,3,4,4,5 untuk 1..8
+ T-09   16 jalannya 2v2                 berakhir TIM X MENANG
+ T-10   17 K1-K16                       setiap kasus khusus satu tes
+
+Tambahan tes teknis:
+ T-11   PacketCodec                     encode lalu decode identik
+ T-12   Penomoran                       acak 10.000 langkah: nomor Pemain Luar
+                                        selalu 1..k tanpa lubang (kecuali
+                                        kasus K9)
+ T-13   Penempatan titik acak penjara   tidak pernah menimpa pemain bebas
+ T-14   Replay                          snapshot yang direkam dan dibaca ulang
+                                        identik
+
+Cara tes tanpa kerangka kerja: satu kelas dengan method main() yang
+menjalankan semua skenario dan mencetak PASS atau FAIL per kode tes.
+(JUnit boleh dipakai jika ingin, tapi tidak wajib.)
+
+
+==============================================================================
+14. URUTAN KERJA DAN CHECKLIST
+==============================================================================
+Urutan mengikuti urutan modul, dengan Fase 0 di depan:
+
+ FASE  ISI                          MODUL   HASIL YANG BISA DIDEMOKAN
+ ----  ---------------------------  ------  --------------------------------
+ 0     Inti logika + tes skenario   -       Semua T-01 s.d. T-10 lulus
+ 1     Map, config, log, hasil      1       Log pertandingan dari skenario
+ 2     DataStream + unduh map       2       Snapshot biner, unduh map
+ 3     Thread: GameLoop + bot       3       6 bot bermain, tick stabil 30/s
+ 4     Sinkronisasi                 4       RaceDemo, DeadlockDemo, tes
+                                            SurrenderVote
+ 5     Lobby + kejadian TCP         5       2 klien lobby sampai START
+ 6     Gerak real-time UDP          6       Pemain bergerak di dua layar
+ 7     Klien Swing + integrasi      semua   I1 s.d. I6 lulus
+
+Checklist ringkas per modul (apakah konsep modul benar-benar dipakai):
+
+ MODUL 1  [ ] BufferedReader  [ ] PrintWriter  [ ] flush()
+          [ ] try-with-resources  [ ] baca file teks  [ ] tulis file teks
+ MODUL 2  [ ] DataOutputStream/DataInputStream  [ ] urutan tulis = baca
+          [ ] URL + getProtocol/getHost  [ ] URLConnection + timeout
+          [ ] unduh file ke disk  [ ] MalformedURLException ditangani
+ MODUL 3  [ ] extends Thread  [ ] implements Runnable  [ ] sleep
+          [ ] join  [ ] daemon thread  [ ] nama thread
+ MODUL 4  [ ] synchronized block  [ ] synchronized method  [ ] Atomic
+          [ ] demo race  [ ] demo deadlock  [ ] urutan kunci tetap
+ MODUL 5  [ ] ServerSocket  [ ] accept()  [ ] Socket klien
+          [ ] Scanner + PrintWriter autoflush  [ ] sinyal BYE
+          [ ] thread per klien  [ ] close di finally
+ MODUL 6  [ ] DatagramSocket  [ ] DatagramPacket  [ ] receive/send
+          [ ] ambil alamat pengirim dari paket  [ ] ack manual (HELLO)
+          [ ] close di finally
+
+Estimasi kasar (satu orang, bisa paralel dibagi tim):
+  Fase 0: terbesar (inti aturan). Fase 1 dan 2: kecil. Fase 3 dan 4:
+  sedang. Fase 5 dan 6: sedang. Fase 7: sedang. Fase 0 sebaiknya
+  dikerjakan bersama karena semua orang perlu memahami aturan.
+
+Pembagian kerja tim yang disarankan:
+  - Orang A: Fase 0 (RuleEngine) + tes skenario.
+  - Orang B: Fase 1 dan 2 (I/O, codec, downloader).
+  - Orang C: Fase 3 dan 4 (thread, sinkronisasi) + server skeleton.
+  - Orang D: Fase 5 dan 6 (TCP, UDP) + BotClient.
+  - Semua: Fase 7 (klien Swing dan integrasi).
+  Antarmuka antar bagian dikunci lebih dulu: PacketCodec, Protocol,
+  Snapshot, Command, dan interface RuleEngine.
+
+
+==============================================================================
+15. RISIKO DAN HAL YANG BELUM DIPUTUSKAN
+==============================================================================
+15.1 Risiko teknis
+
+ R1  Tick tidak stabil di komputer lambat.
+     Penanganan: jadwal absolut (8.2), turunkan tick.rate jika perlu.
+
+ R2  Posisi terlihat patah-patah karena snapshot 15 kali per detik.
+     Penanganan: interpolasi sederhana di klien, atau naikkan
+     snapshot.rate menjadi 30 (paket masih kecil).
+
+ R3  Firewall memblokir port UDP atau TCP di LAN.
+     Penanganan: port diatur di config, dokumentasikan port yang dibuka.
+
+ R4  Pemain tersangkut di tembok atau saling menembus.
+     Penanganan: tembok hanya persegi; pemain digeser per sumbu (x lalu y)
+     dan dikembalikan jika bertabrakan. Pemain tidak saling mendorong
+     (hanya aturan tangkap, tidak ada tumbukan fisik).
+
+ R5  Hasil tidak konsisten karena pemrosesan pasangan pemain bergantung
+     urutan daftar.
+     Penanganan: semua keputusan dihitung dari foto "pre" (5.1) dan tidak
+     bergantung urutan loop. Tes T-05 memeriksanya.
+
+ R6  Jebakan UDP: buffer terpotong, paket kosong, paket palsu.
+     Penanganan: reset panjang DatagramPacket tiap receive, validasi
+     panjang dan token (11.3).
+
+ R7  Klien curang (mengirim posisi palsu).
+     Penanganan: tidak ada, karena klien hanya mengirim arah (-1,0,1) dan
+     server yang menghitung posisi. Di luar itu bukan cakupan prototipe.
+
+15.2 Hal yang belum diatur Dokumen Aturan dan butuh keputusan tim
+
+ Q1  Pemain terputus di tengah permainan.
+     Usul prototipe: tetap ada di tempatnya, arah 0, tetap dihitung
+     sebagai anggota tim (untuk ambang menyerah). Bisa ditangkap dan
+     dibebaskan seperti biasa.
+
+ Q2  Tombol menyerah apakah bisa dibatalkan.
+     Usul prototipe: tidak bisa dibatalkan (lebih sederhana).
+
+ Q3  Apakah tim tidak sama jumlahnya (misal 2v3) diizinkan.
+     Usul prototipe: ditolak pada START (10.3). Dokumen Aturan hanya
+     "disarankan".
+
+ Q4  Hitung mundur sebelum mulai dan jeda saat pertandingan berakhir.
+     Usul prototipe: hitung mundur 3 detik; setelah END server menutup
+     pertandingan dan kembali ke lobby.
+
+ Q5  Waktu yang dipakai jika pemain menekan menyerah sementara sisa
+     waktu hampir habis: yang lebih dulu terjadi menang (mengikuti
+     Dokumen Aturan bagian 3). Cukup dicatat, tidak ada tindakan tambahan.
+
+ Q6  Gerak diagonal lebih cepat dari lurus.
+     Usul: normalisasi vektor arah agar kecepatan sama ke segala arah.
+
+15.3 Di luar cakupan prototipe
+    Internet publik (NAT), akun dan login, matchmaking, mode penonton,
+    turnamen, prediksi sisi klien dan rekonsiliasi, anti-curang, suara,
+    grafis, penyimpanan statistik jangka panjang.
+
+
+==============================================================================
+16. LAMPIRAN
+==============================================================================
+16.1 Format file map (maps/contoh.txt)
+
+     # komentar diawali tanda pagar
+     NAME   lapangan_kecil
+     SIZE   1600 900
+
+     # FORTRESS <tim> <cx> <cy> <radius dasar>
+     FORTRESS Z 150  450 70
+     FORTRESS X 1450 450 70
+
+     # PRISON <tim pemilik> <x> <y> <lebar> <tinggi>
+     # (Penjara Z menahan pemain X, letak dekat benteng Z)
+     PRISON Z 300  120 120 120
+     PRISON X 1180 660 120 120
+
+     # BUSH <x> <y> <lebar> <tinggi>
+     BUSH 600 200 160 120
+     BUSH 800 560 160 120
+
+     # WALL <x> <y> <lebar> <tinggi>
+     WALL 780 350 40 200
+
+     Radius benteng dan ukuran penjara di file adalah nilai dasar. Saat
+     pertandingan dimulai, nilainya diskalakan oleh jumlah pemain (4.4).
+
+16.2 Pesan TCP (satu pesan satu baris, kata dipisah spasi)
+
+     KLIEN -> SERVER
+       HELLO <nama>                 nama tanpa spasi, maks 16 karakter
+       UDPPORT <port>               port UDP klien
+       TEAM <Z|X>
+       READY
+       START                        hanya host
+       SURRENDER
+       CHAT <teks sisa baris>
+       BYE
+
+     SERVER -> KLIEN
+       WELCOME <id> <token> <apakahHost 0|1>
+       OK
+       ERR <alasan>
+       LOBBY <id>:<nama>:<tim>:<ready>;<id>:<nama>:<tim>:<ready>;...
+       CONFIG <map> <modeDetik> <bobotTahanan> <bobotTangkap> <T>
+       START <hitungMundurDetik>
+       TIME <sisaDetik>             0 jika tanpa batas waktu
+       SCORE <skorZ> <skorX>
+       EVENT CAPTURE <idPenangkap> <idKorban> <tick>
+       EVENT FREE <id1,id2,...> <tick>
+       EVENT SURRENDERVOTE <tim> <suara> <dibutuhkan>
+       CHATFROM <nama> <teks>
+       END <WIN_Z|WIN_X|DRAW> <TOUCH|SURRENDER|TIMEUP> <skorZ> <skorX>
+       BYE
+
+16.3 Paket UDP (DataOutputStream, urutan field = urutan di tabel)
+
+     Semua paket diawali 1 byte tipe.
+
+     Tipe 0 - HELLO (klien -> server)
+        byte  tipe = 0
+        int   token
+
+     Tipe 1 - INPUT (klien -> server)
+        byte  tipe = 1
+        int   token
+        int   seq          naik terus
+        byte  dirX         -1, 0, 1
+        byte  dirY         -1, 0, 1
+        Total: 11 byte
+
+     Tipe 2 - SNAPSHOT (server -> klien, isi berbeda per tim)
+        byte  tipe = 2
+        int   snapSeq
+        int   tick
+        byte  jumlahPemain
+        ulangi jumlahPemain kali:
+          byte   id
+          float  x
+          float  y
+          byte   status        0=BENTENG 1=LUAR 2=MANTAN 3=TAHANAN
+          byte   nomor         0..k, atau T
+        short penangkapanZ
+        short penangkapanX
+        Total untuk 10 pemain: 9 + 10*11 + 4 = 123 byte
+
+     Semua bilangan big-endian (bawaan DataOutputStream).
+
+16.4 Mapping Dokumen Aturan ke kelas
+
+     Bagian aturan                          Kelas utama
+     -------------------------------------  ------------------------------
+     5 Komponen                             MapData, MapLoader
+     6 Hitbox dan menyentuh                 Circle, Rect, Contacts
+     7 Status pemain                        Status, Player
+     8 Sistem nomor                         RuleEngine.renumber
+     9 Menangkap                            RuleEngine.findCaptures
+     10 Penjara dan pembebasan              RuleEngine.findLiberations
+     11 Menyentuh benteng                   RuleEngine.findWinners
+     12 Tick dan prioritas                  RuleEngine.tick
+     13 Semak                               BushVisibility
+     14 Akhir permainan                     ScoreBoard, SurrenderVote,
+                                            GameLoop.checkTimeUp
+     15 Desain map                          MapLoader (validasi), skala
+     17 Kasus khusus                        RuleScenarioTest (T-10)
+
+==============================================================================
+ AKHIR DOKUMEN
+==============================================================================

@@ -1,0 +1,34 @@
+# Peta Utama: Halaman Sekolah Simetris (Sesuai Aturan MVP 1.1 Bagian 04 & 19)
+# - Benteng Z & X berjauhan sehingga nomor 0 tidak bisa saling bersentuhan
+# - Zona regen mengelilingi benteng, tidak bertumpuk dengan penjara maupun semak
+# - Semak bertumpuk otomatis digabung menjadi satu area logis (Bagian 15.2)
+# - Tersedia banyak jalur alternatif agar tidak bisa diblokade permanen
+NAME   halaman_sekolah
+SIZE   1600 900
+
+# FORTRESS <tim> <cx> <cy> <radius_dasar> [regen_extra]
+FORTRESS Z 160  450 64 58
+FORTRESS X 1440 450 64 58
+
+# PRISON <tim_pemilik> <x> <y> <lebar_dasar> <tinggi_dasar>
+# Penjara Z menahan pemain Tim X (di luar zona regen Z); Penjara X menahan pemain Tim Z
+PRISON Z 290  90  130 130
+PRISON X 1180 680 130 130
+
+# BUSH <x> <y> <lebar> <tinggi>
+# Rumpun semak kiri-tengah (2 persegi bertumpuk -> 1 area logis gabungan!)
+BUSH 470 210 140 110
+BUSH 560 250 110 100
+
+# Rumpun semak kanan-tengah (2 persegi bertumpuk -> 1 area logis gabungan!)
+BUSH 930 550 110 100
+BUSH 990 580 140 110
+
+# Semak tunggal jalur atas & jalur bawah
+BUSH 730 95  140 100
+BUSH 730 705 140 100
+
+# WALL <x> <y> <lebar> <tinggi> (Tembok bata halaman sekolah, menyisakan rute alternatif lebar)
+WALL 782 340 36 220
+WALL 520 560 150 36
+WALL 930 304 150 36

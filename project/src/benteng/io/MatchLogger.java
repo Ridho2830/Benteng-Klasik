@@ -1,0 +1,75 @@
+package benteng.io;
+
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+
+/**
+ * Modul 1 (Stream I/O): Menulis log jalannya pertandingan ke logs/match-<waktu>.log
+ * memakai PrintWriter + BufferedWriter + OutputStreamWriter UTF-8.
+ * Memanggil flush() pada setiap kejadian penting (START, CAPTURE, FREE, WIN, END)
+ * serta berkala tiap 1 detik untuk baris biasa.
+ */
+public class MatchLogger implements AutoCloseable {
+    private static final DateTimeFormatter FILE_TS = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
+
+    private final File logFile;
+    private final PrintWriter out;
+    private long lastPeriodicFlushMs = System.currentTimeMillis();
+
+    public MatchLogger() throws IOException {
+        this(resolveLogsDir());
+    }
+
+    public MatchLogger(File logsDir) throws IOException {
+        if (!logsDir.exists() && !logsDir.mkdirs()) {
+            throw new IOException("Gagal membuat direktori log: " + logsDir.getAbsolutePath());
+        }
+        String fname = "match-" + LocalDateTime.now().format(FILE_TS) + ".log";
+        this.logFile = new File(logsDir, fname);
+        this.out = new PrintWriter(new BufferedWriter(
+                new OutputStreamWriter(new FileOutputStream(this.logFile, true), StandardCharsets.UTF_8)));
+    }
+
+    private static File resolveLogsDir() {
+        File inProject = new File("project");
+        if (inProject.isDirectory() && new File(inProject, "src").isDirectory()) {
+            return new File(inProject, "logs");
+        }
+        return new File("logs");
+    }
+
+    public File getLogFile() {
+        return logFile;
+    }
+
+    public synchronized void logEvent(long tick, String type, String detail, boolean important) {
+        if (out == null) return;
+        out.printf("[tick=%d] %s %s%n", tick, type, detail);
+        long now = System.currentTimeMillis();
+        if (important || (now - lastPeriodicFlushMs >= 1000L)) {
+            out.flush();
+            lastPeriodicFlushMs = now;
+        }
+    }
+
+    public synchronized void flush() {
+        if (out != null) {
+            out.flush();
+        }
+    }
+
+    @Override
+    public synchronized void close() {
+        if (out != null) {
+            out.flush();
+            out.close();
+        }
+    }
+}

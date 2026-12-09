@@ -1,0 +1,1672 @@
+==============================================================================
+ BENTENG KLASIK
+ DOKUMEN ATURAN DAN LOGIKA PERMAINAN
+==============================================================================
+Versi    : MVP 1.1 (konsolidasi aturan hasil diskusi)
+Fungsi   : Acuan bersama game designer, programmer, dan penguji prototipe.
+Basis    : Dokumen Benteng Klasik MVP 1.0 dan seluruh keputusan diskusi lanjutan.
+Cakupan  : Logika permainan, interaksi mekanik, kasus khusus, dan balancing.
+Status   : Aturan inti disepakati; parameter awal belum divalidasi playtest.
+
+Dokumen ini menggantikan MVP 1.0 sebagai acuan aturan, bukan lampiran tambahan.
+Jika ada ketentuan lama yang bertentangan, gunakan ketentuan dalam dokumen ini.
+File MVP 1.0 tidak diubah. Dokumen ini tidak menentukan arsitektur jaringan,
+engine, bahasa pemrograman, atau desain UI final.
+
+Cara membaca:
+  [ATURAN]   = perilaku permainan yang harus dipertahankan.
+  [AWAL]     = parameter prototipe yang telah disepakati; dapat diuji ulang.
+  [ACUAN]    = saran teknis, rumus, atau contoh desain; bukan ukuran wajib.
+  [RISIKO]   = konsekuensi desain yang perlu diamati, bukan otomatis bug.
+
+DAFTAR ISI
+  01. Ringkasan dan prinsip permainan
+  02. Istilah dan notasi
+  03. Tujuan, tim, dan awal pertandingan
+  04. Komponen map dan pemisahan fungsi benteng
+  05. Hitbox, tabrakan fisik, dan pergerakan
+  06. Status pemain dan transisinya
+  07. Sistem nomor global
+  08. Sprint dan stamina
+  09. Area regenerasi benteng
+  10. Penangkapan
+  11. Penjara dan teleportasi
+  12. Pembebasan dan pembebasan berantai
+  13. Menyentuh benteng lawan
+  14. Tick, snapshot, dan urutan pemrosesan
+  15. Semak dan visibilitas
+  16. Akhir pertandingan, skor, menyerah, dan seri
+  17. Balancing stamina dan rumus kecepatan
+  18. Lima konfigurasi prototipe dan skala map
+  19. Panduan geometri dan desain map
+  20. Contoh jalannya pertandingan
+  21. Kasus khusus dan hasil yang diharapkan
+  22. Tabel ringkas dan invariant sistem
+  23. Checklist pengujian logika
+  24. Risiko gameplay dan batas cakupan
+  25. Perubahan terhadap MVP 1.0 dan catatan keputusan
+
+==============================================================================
+01. RINGKASAN DAN PRINSIP PERMAINAN
+==============================================================================
+Benteng Klasik adalah permainan dua tim dengan kamera top-down yang diam dan
+memperlihatkan seluruh map. Tujuan utamanya adalah menyentuh benteng lawan.
+Pemain dapat mengejar, menghindar, menangkap, menyelamatkan teman, bersembunyi,
+dan mengatur stamina untuk membantu tim mencapai tujuan tersebut.
+
+Prinsip utama:
+  1. Nomor menentukan hak menangkap; stamina menentukan mobilitas pemain.
+  2. Nomor semakin kecil berarti semakin kuat untuk penangkapan.
+  3. Menyentuh benteng sendiri = nomor 0. Keluar dari benteng = nomor baru
+     sesuai urutan global. Nomor luar biasa harus selalu unik.
+  4. Tahanan dan mantan tahanan memiliki nomor T, yaitu nomor terbesar.
+  5. Pemain bebas dapat membebaskan tahanan satu tim dengan kontak langsung
+     atau rantai tahanan yang terhubung dan tidak diblokir penjaga.
+  6. Sprint memberi kecepatan sementara dengan biaya stamina. Berjalan dan
+     diam memulihkan stamina. Diam memulihkan lebih cepat.
+  7. Area regenerasi benteng sendiri meningkatkan laju pemulihan sebesar 15%,
+     tetapi bukan zona kebal dan tidak mengubah nomor secara otomatis.
+  8. Semua pemain memiliki tubuh fisik: tidak saling menembus, mendorong,
+     atau menerima knockback. Kontak tepi tetap dihitung.
+  9. Semak mengatur visibilitas, bukan kekuatan, hitbox, atau laju stamina.
+ 10. Dalam satu tick, transisi benteng memperbarui nomor lebih dahulu,
+     kemudian semua kejadian dinilai dari satu snapshot yang sama.
+     Prioritas konflik kejadian: MENANG > TERTANGKAP > DIBEBASKAN.
+ 11. Seluruh anggota tertangkap tidak otomatis mengakhiri pertandingan.
+     Tim tetap harus menang sesuai kondisi akhir pertandingan yang berlaku.
+
+Tidak ada kelas karakter dengan kemampuan berbeda. Kedalaman permainan muncul
+melalui sistem nomor, pengelolaan stamina, positioning, pemanfaatan informasi,
+serta kerja sama. Tidak ada dash, skill tambahan, item, atau power-up pada MVP.
+
+==============================================================================
+02. ISTILAH DAN NOTASI
+==============================================================================
+Tim Z, Tim X : nama contoh dua tim.
+N            : jumlah semua pemain kedua tim pada awal pertandingan.
+T            : N + 1, nomor tahanan dan mantan tahanan.
+K            : jumlah pemain luar biasa yang saat ini masuk urutan nomor.
+Nomor        : peringkat kekuatan global, bukan ID tetap seorang pemain.
+ID pemain    : identitas tetap untuk membedakan pemain, tidak menentukan
+               kekuatan atau prioritas fisik.
+Benteng      : objek padat milik tim. Dapat disentuh, tidak dapat dimasuki.
+Zona regen   : area efek di sekitar benteng; terpisah dari objek benteng.
+Penjara      : area tempat menahan pemain lawan yang tertangkap.
+Pemain bebas : semua pemain yang bukan tahanan (termasuk mantan tahanan).
+Pemain luar  : pemain bebas biasa yang telah keluar dari benteng dan berada
+               dalam urutan nomor 1..K. Tidak termasuk mantan tahanan.
+Tahanan      : pemain terkurung dalam penjara lawan, nomor T.
+Mantan tahanan: pemain yang telah bebas tetapi belum menyentuh benteng sendiri,
+                tetap bernomor T.
+Hitbox       : bentuk tubuh pemain yang dipakai untuk collision dan sentuhan.
+Kontak       : hitbox bersinggungan pada tepi atau bertumpuk secara geometris;
+               pada permainan normal tubuh padat tidak boleh bertumpuk.
+Tick         : satu langkah simulasi permainan; berbeda dari frame render.
+Snapshot     : salinan status, nomor, tim dan kontak yang dipakai bersama
+               untuk menghitung kejadian tanpa perubahan di tengah evaluasi.
+Idle / Walk / Sprint : diam / berjalan / berlari dengan tambahan kecepatan.
+E            : stamina saat ini, satuan poin persentase (0..100).
+V            : kecepatan jalan normal dalam unit dunia per detik.
+M            : pengali kecepatan sprint terhadap V.
+C            : konsumsi stamina sprint per detik (nilai positif).
+Rw, Ri       : laju regenerasi stamina saat berjalan dan diam.
+B            : bonus regenerasi benteng, sebagai pecahan (0,15 = 15%).
+
+==============================================================================
+03. TUJUAN, TIM, DAN AWAL PERTANDINGAN
+==============================================================================
+03.1 Tujuan dan cara menang [ATURAN]
+  a. Menyentuh benteng lawan oleh pemain bebas: kemenangan langsung.
+  b. Tim lawan memenuhi syarat menyerah: kemenangan.
+  c. Khusus mode berbatas waktu: skor lebih tinggi saat waktu habis.
+  d. Seri dapat terjadi jika kedua tim menyentuh benteng lawan pada tick
+     yang sama, kedua tim menyerah pada tick yang sama, atau skor akhir sama.
+  Prioritas apabila beberapa kondisi terjadi bersamaan ada pada bagian 16.
+
+03.2 Pemain dan tim [ATURAN]
+  - Terdapat dua tim, disarankan berjumlah sama.
+  - Minimal 1v1; 2v2 atau 3v3 disarankan untuk prototipe awal.
+  - Mendukung 4v4, 5v5, dst. sesuai kapasitas map dan pengujian.
+  - N dan T ditentukan dari jumlah pemain pada awal pertandingan.
+  - Kebijakan perubahan roster, disconnect, reconnect dan AFK dibahas terpisah.
+  Contoh T: 1v1 = 3; 2v2 = 5; 3v3 = 7; 4v4 = 9; 5v5 = 11.
+
+03.3 Inisialisasi [ATURAN]
+  - Semua pemain bebas, berstatus Pemain Benteng, nomor 0.
+  - Setiap pemain mulai dengan stamina 100 dan kondisi diam.
+  - Posisi awal berbeda, tidak saling bertumpuk, tidak berada di dalam objek
+    benteng, tetapi seluruhnya menyentuh benteng tim sendiri.
+  - Kedua penjara kosong; hitungan penangkapan masing-masing tim = 0.
+  - Daftar pemain luar kosong; suara menyerah semua pemain tidak aktif.
+  - Timer reveal diinisialisasi dari kontak semak awal (normalnya tidak ada).
+  - Pertandingan menggunakan mode tanpa batas waktu atau berbatas waktu
+    sesuai pilihan sebelum mulai. Durasi dan bobot skor tidak diubah saat main.
+  - Posisi awal dan rute akses kedua tim sebaiknya setara (bagian 19).
+
+==============================================================================
+04. KOMPONEN MAP DAN PEMISAHAN FUNGSI BENTENG
+==============================================================================
+04.1 Arena
+  Map terbuka top-down, kamera diam, batas luar arena tidak dapat ditembus.
+  Semua pemain terlihat kecuali yang tersembunyi sesuai aturan semak.
+  Perspektif visibilitas berlaku per tim, bukan per individu.
+
+04.2 Benteng (2 objek padat) [ATURAN]
+  - Satu benteng untuk setiap tim.
+  - Kontak benteng sendiri menentukan status dan nomor 0.
+  - Kontak benteng lawan oleh pemain bebas memicu kemenangan.
+  - Tubuh pemain tidak boleh masuk ke bagian padat benteng.
+  - Pemain boleh menyentuh dan mengelilingi permukaan benteng sambil berjalan
+    atau sprint. Selama kontak tetap ada, nomor tetap 0.
+  - Tidak ada tombol interaksi untuk mereset nomor: kontak hitbox cukup.
+
+04.3 Zona regenerasi (2 area efek) [ATURAN]
+  - Mengelilingi benteng masing-masing. Bukan penghalang fisik.
+  - Hanya anggota tim pemilik yang menerima bonus regenerasi.
+  - Penentunya titik tengah pemain, bukan kontak tepi hitbox.
+  - Memasuki zona tidak mengubah nomor, tidak memberi kekebalan atau stamina
+    instan. Sprint tidak mendapat bonus, lihat bagian 09.
+
+Contoh penampang dari atas (tidak berskala):
+       + - - - - - - - - - - - +  batas zona regen Z
+       |      Z3(3)            |  Z3: bonus, nomor tetap 3
+       |    +----------+       |
+       |    | BENTENG Z|Z1(0)  |  Z1: menyentuh benteng, bonus, nomor 0
+       |    +----------+       |
+       |                X1(2)  |  X1: lawan, regen normal
+       + - - - - - - - - - - - +
+                  Z2(4)           Z2: di luar zona, regen normal
+
+04.4 Penjara (2 area)
+  Penjara Tim X menahan pemain Tim Z yang ditangkap X, dan sebaliknya.
+  Penjara bukan penghalang untuk pemain bebas; batasnya hanya mengurung
+  tahanan. Letaknya relatif dekat dengan benteng pemilik, tetapi di luar
+  area regenerasi. Ukurannya mengikuti jumlah pemain dan kebutuhan gerak.
+
+04.5 Semak
+  Area yang menyembunyikan pemain menurut bagian 15. Tidak menghalangi gerak.
+  Semak bertumpuk digabung menjadi satu area logis. Semak tidak boleh
+  bertumpuk dengan zona regenerasi benteng mana pun.
+
+04.6 Tembok
+  Benda padat yang tidak dapat ditembus dan tidak dapat digunakan untuk
+  menangkap atau membebaskan pemain melalui permukaannya. Tembok, objek
+  benteng, dan batas arena berlaku untuk semua pemain.
+
+==============================================================================
+05. HITBOX, TABRAKAN FISIK, DAN PERGERAKAN
+==============================================================================
+05.1 Satu hitbox bersama [ATURAN]
+  Hitbox yang sama dipakai untuk kontak pemain-pemain, pemain-benteng,
+  pembebasan, dan semak, serta collision fisik. Ukuran hitbox tidak berubah
+  ketika sprint, diam, tersembunyi, atau menjadi tahanan.
+  Sentuhan di tepi tetap sah; overlap bukan syarat untuk memicu kejadian.
+  Zona regenerasi memakai titik tengah sebagai pengecualian yang disengaja.
+  Bentuk/ukuran hitbox dipilih saat prototipe; contoh geometri memakai lingkaran.
+
+05.2 Collision antarpemain [ATURAN]
+  - Semua pemain padat terhadap semua pemain lain: teman, lawan, tahanan,
+    mantan tahanan, pemain terlihat maupun tersembunyi.
+  - Tidak bisa saling menembus, mendorong, memindahkan, atau memberi knockback.
+  - Nomor, tim, kecepatan sprint, dan stamina tidak memberi prioritas fisik.
+  - Jika terhalang, komponen gerak menuju penghalang dibatasi, tetapi pemain
+    dapat bergerak menyamping atau menjauh (sliding collision) jika ruang ada.
+  - Tidak boleh terjadi gerak paksa akibat sprint lawan atau teman.
+  - Menghalangi jalan dengan tubuh diperbolehkan; rute alternatif diatur map.
+  - Penangkapan hanya lewat kontak langsung, tidak menjalar lewat tubuh.
+
+Contoh: A (Z, nomor 1) menyentuh B (X, nomor 3); B menyentuh C (X, nomor 4).
+Jika A tidak menyentuh C, hanya B yang tertangkap. C tidak ikut tertangkap.
+
+05.3 Simulasi pergerakan simultan [ATURAN]
+  - Input semua pemain dibaca bersama. Hasil collision tidak boleh ditentukan
+    oleh urutan array, ID, nomor pemain, atau FPS perangkat.
+  - Dua pemain yang menuju tempat sama dibatasi oleh waktu dan posisi kontak.
+    Dalam tabrakan simetris, keduanya berhenti pada batas kontak tanpa dorongan.
+  - Normalisasi arah: untuk input diagonal (1,1), vektor arah menjadi
+    (1/sqrt(2), 1/sqrt(2)). Magnitudo tidak melebihi 1.
+  - Kecepatan berjalan dan sprint adalah magnitudo yang sama ke segala arah.
+  - Input arah yang saling meniadakan diperlakukan sebagai tidak ada arah efektif.
+  - Pergerakan pemain tertangkap tidak dihitung ulang setelah teleportasi;
+    ruang yang terbuka dapat digunakan pemain lain pada tick berikutnya.
+
+05.4 Deteksi kontak sepanjang lintasan [ATURAN]
+  - Gunakan lintasan aktual yang sudah dibatasi collision, bukan lintasan
+    yang diinginkan dari input atau garis teleportasi.
+  - Perhitungkan gerak relatif dua pemain pada waktu yang sama. Lintasan yang
+    berpotongan pada waktu berbeda tidak berarti kedua pemain bersentuhan.
+  - Catat kontak singkat yang terjadi dalam tick, termasuk sentuhan benteng
+    lalu terlepas, serta kontak yang masih berlangsung dari tick sebelumnya.
+  - Evaluasi ulang kontak setiap tick, bukan hanya event collision-enter.
+  - Tidak boleh menangkap, membebaskan, atau menyentuh benteng melalui tembok
+    atau benda padat yang sebenarnya menghalangi kontak.
+  - Batas penjara adalah batas status, bukan tembok fisik; kontak melintasi
+    tepinya dapat sah jika hitbox benar-benar bersentuhan.
+
+[ACUAN] Gunakan langkah simulasi tetap yang cukup kecil dan deteksi swept/
+continuous collision atau metode setara. Catat pasangan yang benar-benar
+kontak meskipun solver berhenti tepat di tepi. Toleransi numerik kecil boleh
+untuk kesalahan floating-point, bukan untuk menambah jangkauan gameplay.
+Saat bergerak mengelilingi benteng, toleransi ini mencegah nomor 0 berkedip
+secara palsu karena celah numerik yang sangat kecil.
+
+==============================================================================
+06. STATUS PEMAIN DAN TRANSISINYA
+==============================================================================
+Status utama tidak sama dengan status gerak (idle, walk, sprint) atau semak.
+
+  STATUS           NOMOR   KETERANGAN
+  ---------------  ------  --------------------------------------------------
+  Pemain Benteng   0       Pemain bebas menyentuh benteng sendiri.
+  Pemain Luar      1..K    Pemain bebas biasa, masuk urutan nomor global.
+  Tahanan          T       Terkurung di penjara lawan.
+  Mantan Tahanan   T       Bebas, belum menyentuh benteng sendiri setelah bebas.
+
+Transisi:
+  Pemain Benteng -> Pemain Luar    : kontak benteng sendiri berakhir.
+  Pemain Luar    -> Pemain Benteng : kontak benteng sendiri terjadi.
+  Pemain Luar    -> Tahanan        : kalah dalam kontak penangkapan.
+  Mantan Tahanan -> Tahanan        : ditangkap lagi.
+  Tahanan        -> Mantan Tahanan : pembebasan valid.
+  Mantan Tahanan -> Pemain Benteng : menyentuh benteng sendiri.
+  Pemain Benteng tidak bisa ditangkap ketika nomor snapshot-nya 0.
+
+Mantan tahanan tidak masuk daftar pemain luar sebelum menyentuh benteng
+sendiri. Ia boleh bergerak, sprint, membebaskan teman, dan menang melalui
+benteng lawan, tetapi tidak dapat menangkap pemain mana pun (nomor T).
+
+Stamina tidak menentukan nomor dan perubahan status tidak mengisi stamina.
+Tahanan juga memiliki tiga keadaan gerak yang sama; yang berbeda adalah batas
+wilayahnya dan hak melakukan kejadian permainan.
+
+==============================================================================
+07. SISTEM NOMOR GLOBAL
+==============================================================================
+07.1 Aturan dasar [ATURAN]
+  - Nomor berlaku global untuk kedua tim, bukan urutan per tim.
+  - Nomor 0: sedang menyentuh benteng sendiri, paling kuat.
+  - Nomor 1..K: pemain luar biasa, unik tanpa lubang.
+  - Nomor T = N + 1: tahanan dan mantan tahanan, paling lemah.
+  - Hanya nomor 0 dan T yang boleh sama pada beberapa pemain.
+  - Nomor sama tidak menangkap satu sama lain. Dua pemain luar biasa tidak
+    mungkin memiliki nomor sama; dua mantan tahanan lawan bisa sama (T).
+  - Pemain terbaru keluar dari benteng sendiri memperoleh nomor terkecil
+    dalam daftar pemain luar (nomor 1 jika keluar sendiri).
+
+07.2 Operasi perubahan nomor [ATURAN]
+  R1. Keluar benteng: masukkan pemain ke depan daftar. Ia mendapat 1,
+      pemain luar lama bergeser +1. Nomor 0 dan T lain tidak bergeser.
+  R2. Kembali ke benteng: keluarkan pemain dari daftar, beri nomor 0.
+      Semua pemain luar di belakang posisi yang dilepas turun satu angka.
+      Mantan tahanan yang kembali tidak menggeser daftar karena sebelumnya
+      tidak menjadi anggota daftar.
+  R3. Tertangkap: keluarkan korban pemain luar dari daftar, beri T dan status
+      Tahanan. Jika korban mantan tahanan, T tetap dan daftar tidak bergeser.
+  R4. Dibebaskan: status Mantan Tahanan, tetap T, daftar tidak berubah.
+  R5. Menangkap atau membebaskan: tidak mengubah urutan pelaku secara langsung.
+      Nomor pelaku dapat berubah karena daftar dirapikan setelah korban
+      atau pemain lain keluar dari urutan; bukan hadiah dari tindakan pelaku.
+
+07.3 Keluar bersamaan [ATURAN]
+  Urutan ditentukan oleh waktu keluar yang tercatat dalam simulasi.
+  Bila waktu keluar berbeda, yang paling akhir keluar memperoleh nomor lebih
+  kecil. Jika beberapa pemain keluar pada waktu yang benar-benar sama atau
+  tidak dapat dibedakan oleh resolusi simulasi, acak urutan mereka sekali.
+  Mereka mendapat nomor 1, 2, ..., k sesuai urutan akhir (bukan nomor sama).
+  Pemain luar yang lebih lama bergeser sebanyak k.
+  Pengacakan dilakukan secara otoritatif, hasilnya sama untuk seluruh pemain.
+  [ACUAN] Gunakan permutasi acak tanpa pengulangan, simpan hasil untuk pengujian.
+  Jangan memakai ID sebagai pemecah seri dan jangan acak ulang setiap tick.
+
+07.4 Transisi benteng dalam satu tick [ATURAN]
+  - Semua transisi sentuh/lepas benteng sendiri yang valid diproses menurut
+    urutan kejadian aktual sebelum snapshot penangkapan dibuat.
+  - Menyentuh sebentar lalu terlepas tetap sah: misal 5 -> 0 -> pemain terbaru
+    dalam urutan (1 jika tidak ada pemain lain keluar lebih akhir).
+  - Jika pemain menyentuh benteng pada akhir fase gerak, statusnya 0.
+    Jika kontak sudah terlepas, gunakan nomor luar hasil pengurutan terakhir.
+  - Keluar-masuk benteng berulang kali diperbolehkan, tanpa cooldown.
+  - Perubahan akibat penangkapan diproses setelah semua kejadian dihitung.
+  - Pada satu tick, nomor snapshot hasil transisi benteng dipakai untuk
+    SEMUA kontak yang valid dalam tick, bukan nomor lama saat kontak awal.
+    Ini adalah konsekuensi kesepakatan simultan berbasis tick.
+
+07.5 Contoh 3v3 (T=7)
+  Z1, Z2, Z3 dan X1, X2, X3. P = Tahanan, M = Mantan Tahanan.
+  Kejadian                              Z1  Z2  Z3 | X1  X2  X3
+  ------------------------------------  --  --  -- | --  --  --
+  Awal                                   0   0   0 |  0   0   0
+  Z1 keluar                              1   0   0 |  0   0   0
+  X1 keluar                              2   0   0 |  1   0   0
+  Z2 dan X2 keluar bersamaan; hasil acak
+  X2 terbaru, Z2 kedua                   4   2   0 |  3   1   0
+  Z3 keluar                              5   3   1 |  4   2   0
+  X1 kembali ke benteng                  4   3   1 |  0   2   0
+  Z3(1) menangkap X2(2)                  3   2   1 |  0  7P   0
+  X3 keluar                              4   3   2 |  0  7P   1
+  X3 membebaskan X2                       4   3   2 |  0  7M   1
+  X2 kembali ke benteng                  4   3   2 |  0   0   1
+  X2 keluar                              5   4   3 |  0   1   2
+
+  Catatan: setiap baris adalah keadaan sesudah kejadian/tick yang dimaksud.
+  Nomor Z3 dan X3 dapat bergeser karena kejadian pemain lain, tanpa harus
+  menyentuh benteng sendiri. Kekuatan relatif pemain lama tetap terurut.
+
+[ACUAN] Representasi sederhana: daftar berurutan ID pemain luar, terbaru
+pertama. Nomor adalah indeks daftar + 1. Proses transisi benteng, buat snapshot,
+lalu hapus semua korban yang tertangkap dan bentuk ulang nomor sekali.
+Tidak perlu menggunakan nomor sebagai identitas penyimpanan pemain.
+
+==============================================================================
+08. SPRINT DAN STAMINA
+==============================================================================
+08.1 Parameter [AWAL]
+  Stamina maksimum                 : 100 poin (100%)
+  Stamina awal                     : 100 poin
+  Kecepatan berjalan               : V (100%)
+  Kecepatan sprint                 : 1,5 V (150%)
+  Konsumsi sprint, C               : 25 poin/detik
+  Regenerasi berjalan, Rw          : 3 poin/detik
+  Regenerasi diam, Ri              : 15 poin/detik
+  Minimum MEMULAI sprint           : 10 poin (10%)
+  Bonus regenerasi benteng, B      : 15% dari laju normal
+  Kecepatan diam                   : 0
+
+Poin/detik adalah penambahan atau pengurangan poin persentase dari kapasitas
+100, bukan persentase dari stamina yang tersisa. Contoh: E=80, sprint satu
+ detik penuh -> E=55, bukan E=60.
+
+08.2 Kendali dan kondisi gerak [ATURAN]
+  Sprint memakai tombol yang ditahan (hold-to-sprint). Tidak membutuhkan
+  penekanan ulang setelah pulih jika tombol masih ditahan. Kondisi gerak
+  ditentukan dari input arah efektif, tombol sprint, E, dan apakah sprint
+  sedang berlangsung.
+
+  INPUT / KONDISI                       STATUS GERAK   LAJU STAMINA NORMAL
+  -------------------------------------  ------------   ------------------
+  Tidak ada arah efektif (sprint apa pun) IDLE           +15/s
+  Ada arah, tombol sprint tidak ditahan  WALK           +3/s
+  Ada arah, sprint ditahan, E >= 10       SPRINT         -25/s
+  Ada arah, sprint ditahan, E < 10,
+     dan sebelumnya tidak sedang sprint  WALK           +3/s
+  Ada arah, sprint ditahan, 0 < E < 10,
+     dan sprint masih berlangsung        SPRINT         -25/s
+  Ada arah, E habis                     WALK           +3/s
+
+  - Memulai sprint memerlukan E >= 10.
+  - Sprint yang telah dimulai boleh diteruskan hingga E = 0.
+  - Jika sprint berhenti karena tombol dilepas atau tidak ada arah efektif,
+    pemain harus mencapai E >= 10 untuk memulai sprint berikutnya.
+  - Jika sprint berhenti karena E = 0, otomatis menjadi WALK selama ada arah.
+    Ketika E mencapai 10 dan arah+sprint masih ditahan, sprint aktif kembali.
+  - Tidak diperlukan status exhaustion dengan cooldown terpisah.
+  - Mengubah arah tanpa menghentikan input gerak dan sprint tidak membatalkan
+    sprint yang sedang berlangsung, walaupun E < 10.
+  - Tidak ada pengurangan kecepatan jalan karena lelah. Kecepatan WALK tetap V.
+  - Tidak ada perubahan stamina instan ketika menekan atau melepas tombol.
+
+08.3 Stamina berdasarkan input, bukan perpindahan [ATURAN]
+  - Menahan sprint tanpa input arah = IDLE, regen cepat.
+  - Berjalan menabrak tembok, benteng, pemain, atau batas penjara = WALK,
+    tetap regen berjalan walaupun perpindahan nol.
+  - Sprint aktif menabrak penghalang = SPRINT, tetap mengonsumsi stamina
+    walaupun perpindahan nol atau berkurang karena collision.
+  - SPRINT yang terhalang tidak otomatis berubah menjadi IDLE atau WALK.
+  - Jika sprint tidak tersedia karena E < 10 dan belum aktif, arah+sprint
+    diperlakukan sebagai WALK, termasuk saat menabrak penghalang.
+  - Teleportasi adalah pengecualian: menghentikan aktivitas sebelumnya tanpa
+    mengonsumsi atau memberi stamina tambahan (bagian 11).
+
+08.4 Perhitungan terhadap waktu [ATURAN]
+  Untuk durasi dt dalam detik dan laju efektif q:
+    E_baru = clamp(E_lama + q * dt, 0, 100)
+  clamp(x, a, b) membatasi x di antara a dan b.
+  q = -C jika sprint; Rw atau Ri jika regenerasi normal; laju regen dikali
+  1,15 bila berada dalam zona sendiri.
+  Laju stamina per detik tidak boleh berubah karena FPS, jumlah render,
+  input berulang, atau kecepatan perangkat.
+
+  Bila stamina sprint tidak cukup untuk seluruh interval dt:
+    t_sprint = min(dt, E_lama / C)
+    t_sisa   = dt - t_sprint
+  Hanya t_sprint memperoleh kecepatan sprint. Selanjutnya gunakan WALK
+  jika arah masih ada, atau IDLE jika arah tidak ada, berikut regen sesuai
+  durasinya. Tidak boleh ada sprint gratis, stamina negatif, atau regen
+  sekaligus dengan konsumsi pada interval waktu yang sama.
+
+  [ACUAN] Pada interval yang memuat perubahan zona, threshold E=0 atau E=10,
+  atau pergantian kondisi gerak, hitung laju dan kecepatan untuk masing-masing
+  bagian waktu. Gunakan lintasan aktual untuk durasi di zona. Pemecahan
+  interval menjadi substep gerak tidak mengubah definisi tick gameplay.
+  Implementasi diskret boleh memakai langkah kecil dengan pembulatan konsisten
+  selama tidak menghasilkan keuntungan sistematis, misalnya sprint gratis.
+  Simpan E dengan presisi cukup; angka tampilan yang dibulatkan bukan acuan
+  apakah E >= 10. Hindari pembulatan ke bilangan bulat tiap tick.
+
+08.5 Contoh sprint [ATURAN]
+  Kasus A: E=100, sprint terus. Setelah 4 detik sprint penuh, E=0. Dengan
+           arah+sprint tetap ditahan, WALK selama sekitar 3,33 detik agar
+           E=10, lalu otomatis SPRINT selama 0,4 detik hingga E=0 lagi.
+  Kasus B: E=20, mulai sprint. Setelah 0,48 detik, E=8. Jika sprint tetap
+           ditahan dan arah masih ada, boleh lanjut 0,32 detik hingga E=0.
+           Jika dilepas saat E=8, tidak dapat mulai kembali sebelum E=10.
+  Kasus C: E=8, sebelumnya sprint, tidak ada input arah. Kondisi IDLE,
+           E bertambah 15/s di area normal. Saat mulai bergerak lagi dan
+           sprint ditahan, sprint baru hanya bisa aktif jika E >= 10.
+  Kasus D: E=50, sprint menuju tembok selama 1 detik. Jika terhalang seluruh
+           detik sekalipun, E=25, bukan bertambah.
+  Kasus E: E=0, tidak ada arah, tombol sprint ditahan. Regen IDLE; setelah
+           2/3 detik E=10. Tidak sprint sebelum ada input arah.
+  Kasus F: E=98, diam 1 detik. E=100, tidak melewati batas.
+  Kasus G: E=0,1 saat sprint; dt=0,01667. Durasi sprint hanya 0,004 detik,
+           sisa sekitar 0,01267 detik WALK. Stamina tidak menjadi negatif.
+
+08.6 Interaksi status dan lokasi [ATURAN]
+  Semua status pemain memiliki V, pengali sprint, biaya, dan aturan kontrol
+  yang sama. Tahanan boleh sprint di dalam penjara. Status nomor 0, nomor T,
+  terlihat atau tersembunyi tidak mengubah biaya sprint. Tidak ada bonus
+  menangkap, membebaskan, tertangkap, kembali benteng, atau berpindah status.
+  Regen hanya berubah karena kondisi gerak dan zona regenerasi sendiri.
+
+==============================================================================
+09. AREA REGENERASI BENTENG
+==============================================================================
+09.1 Aturan [ATURAN]
+  - Bonus = 15% relatif terhadap laju regen normal, bukan +15 poin stamina.
+  - Berlaku jika titik tengah pemain ada di dalam zona tim sendiri.
+    [ACUAN] Titik tengah tepat di batas dihitung berada di dalam; gunakan
+    pemeriksaan geometri yang konsisten dan tanpa bonus setiap crossing.
+  - Area efek tidak mengubah nomor atau memberikan kekebalan.
+  - Tidak ada stamina instan saat masuk/keluar zona atau menyentuh benteng.
+  - Bonus hanya saat IDLE atau WALK. Tidak mengurangi biaya sprint.
+  - Pemain lawan berada di zona tersebut tetap memakai laju normal.
+  - Penjara dan semak tidak bertumpuk dengan zona regen. Kedua zona juga tidak
+    saling bertumpuk. Ukuran zona ditentukan melalui desain map.
+
+09.2 Laju efektif [AWAL]
+  AKTIVITAS       NORMAL            ZONA BENTENG SENDIRI
+  -------------   --------------   --------------------
+  WALK            +3 poin/s        +3 * 1,15 = +3,45 poin/s
+  IDLE            +15 poin/s       +15 * 1,15 = +17,25 poin/s
+  SPRINT          -25 poin/s       -25 poin/s (tidak ada bonus)
+
+Contoh: Z1(4) masuk zona Z, berjalan 2 detik penuh: E bertambah 6,9.
+Nomornya tetap 4 jika tidak ada perubahan urutan lain. X1(2) masih dapat
+menangkap Z1 jika kontak terjadi sebelum Z1 mencapai benteng Z. Jika Z1
+menyentuh benteng sendiri dalam tick kontak tersebut dan masih menyentuhnya
+pada snapshot, Z1 menjadi 0 lebih dahulu dan justru dapat menangkap X1.
+
+09.3 Lokasi lain [ATURAN]
+  Luar zona sendiri, zona lawan, semak, penjara: semuanya regen normal.
+  Zona sendiri tidak memberi regen saat sprint. Masuk-keluar batas zona
+  berulang kali hanya menentukan lama bonus berlaku, bukan menumpuk bonus.
+
+==============================================================================
+10. PENANGKAPAN
+==============================================================================
+10.1 Syarat penangkapan [ATURAN]
+  Pemain A menangkap pemain B jika SEMUA syarat berikut benar:
+    1. A dan B berbeda tim.
+    2. Hitbox A dan B mengalami kontak langsung yang valid dalam tick.
+    3. A dan B berstatus bebas pada snapshot penangkapan.
+    4. Nomor A lebih kecil daripada nomor B pada snapshot.
+  Snapshot menggunakan nomor SETELAH semua transisi benteng dalam tick,
+  tetapi SEBELUM hasil tangkapan/pembebasan diterapkan.
+
+  Nomor, bukan pihak yang lebih dahulu menekan arah atau menabrak, menentukan
+  penangkapan. Sprint tidak memberi kekuatan tambahan. Pemain yang tersembunyi
+  tetap bisa menangkap atau ditangkap melalui hitbox.
+
+10.2 Akibat penangkapan [ATURAN]
+  - Korban menjadi Tahanan, nomor T, di penjara tim penangkap.
+  - Jika pemain luar, keluarkan dari urutan. Jika mantan tahanan, tidak ada
+    posisi urutan untuk dilepas. Nomor lain dirapikan setelah semua korban
+    yang valid dikeluarkan, bukan di tengah evaluasi kejadian.
+  - Korban diteleportasi ke posisi acak yang valid (bagian 11).
+  - Aktivitas geraknya berhenti pada saat teleportasi; stamina dipertahankan.
+  - Tim penangkap memperoleh +1 total kejadian penangkapan per korban yang
+    sebelumnya bebas dan benar-benar berubah menjadi Tahanan.
+  - Penangkapan tidak memberi tambahan stamina atau reset nomor bagi pelaku.
+
+10.3 Kontak simultan [ATURAN]
+  - Satu penangkap boleh menangkap beberapa korban jika kontak langsung dengan
+    masing-masing korban valid dan nomor korban lebih besar.
+  - Satu korban yang disentuh beberapa penangkap dari tim lawan pada tick
+    yang sama tetap menghasilkan satu penangkapan dan satu teleportasi.
+  - Kontak tidak berantai: menyentuh korban A tidak berarti menyentuh orang
+    lain yang sedang bersentuhan dengan A.
+  - Pemain yang ikut tertangkap pada tick tersebut tetap dapat menangkap
+    atau membebaskan pemain lain jika syarat pada snapshot terpenuhi.
+  - Jika korban juga menyentuh benteng lawan pada tick yang sama, kemenangan
+    memiliki prioritas; ia tidak menjadi tahanan dari konflik tersebut.
+    Tidak ada poin tangkapan untuk korban yang tidak jadi tertangkap.
+  - Kejadian valid pemain lain tidak dibatalkan hanya karena pelakunya
+    tertangkap; pertandingan berhenti setelah hasil tick terminal ditetapkan.
+
+10.4 Tahanan dan mantan tahanan [ATURAN]
+  - Tahanan tidak dapat menangkap atau menjadi korban penangkapan baru.
+    Menyentuh tahanan yang sudah dipenjara tidak menambah skor.
+  - Penjaga yang menyentuh tahanan bisa memblokir pembebasan; mekanik ini
+    bukan kejadian tangkapan baru (lihat bagian 12).
+  - Mantan tahanan bernomor T dapat ditangkap lagi oleh setiap pemain bebas
+    lawan bernomor lebih kecil. Itu tangkapan baru dan menambah hitungan.
+  - Dua mantan tahanan lawan (T dan T) tidak menangkap, tetapi collision
+    fisik tetap berlaku. Nomor 0 kedua tim tidak mungkin kontak jika map valid.
+
+10.5 Contoh
+  A. Z1(1) mengejar X1(3); X1 sprint dan menabrak Z1. X1 tertangkap.
+  B. Z1(1) menyentuh X1(2) dan X2(3) secara langsung pada tick sama. Kedua
+     korban tertangkap, skor penangkapan Z bertambah 2.
+  C. Z1(1) dan Z2(2) menyentuh X1(4). X1 satu kali tertangkap; skor Z +1.
+  D. X1(1) menyentuh Z1(2), dan Z1(2) menyentuh X2(3). Z1 dan X2 tertangkap;
+     masing-masing tim mendapat satu penangkapan. Nomor tidak diperbarui
+     di antara kedua evaluasi kontak tersebut.
+  E. Z1(0) dan X1(2) bersentuhan. Jika X1 tidak juga menyentuh benteng Z
+     dalam tick ini, X1 tertangkap. Jika X1 juga menyentuh benteng Z, X menang.
+
+==============================================================================
+11. PENJARA DAN TELEPORTASI
+==============================================================================
+11.1 Batas gerak [ATURAN]
+  - Tahanan hanya boleh bergerak di dalam penjara yang menahannya.
+  - Seluruh hitbox tahanan harus berada di dalam area, boleh menempel tepi.
+  - Pemain bebas dari kedua tim, termasuk mantan tahanan, dapat keluar-masuk
+    penjara. Batas penjara tidak menghalangi tubuh mereka.
+  - Semua pemain tetap memiliki collision fisik. Tidak ada dorongan atau
+    cara memindahkan tahanan ke luar penjara sebelum dibebaskan.
+  - Tahanan boleh berjalan, diam, sprint, membentuk rantai, menunggu di tepi,
+    atau menghindari penjaga. Tahanan tidak dapat menangkap, membebaskan,
+    atau menang lewat benteng lawan.
+  - Penjaga boleh masuk, menempel pada tahanan, memblokir jalan, dan
+    memojokkan tahanan. Tidak ada perlindungan atau kekebalan tambahan.
+
+11.2 Pemilihan posisi teleportasi [ATURAN]
+  Pilih secara acak posisi valid di penjara milik tim penangkap. Posisi harus:
+    a. Menampung seluruh hitbox di dalam penjara.
+    b. Tidak menimpa atau langsung menempel pada pemain lain, baik teman,
+       lawan, maupun tahanan lain (cegah pembebasan/penjagaan instan dan
+       overlap fisik pada spawn).
+    c. Tidak menimpa tembok, objek padat, atau batas arena.
+    d. Tidak menghalangi aturan dasar bahwa penjara berada di luar zona regen.
+
+  Pemain bebas yang tertangkap saat sudah berada di area penjara tetap
+  diteleportasi ke posisi acak valid, sama seperti tangkapan di tempat lain.
+  Posisi baru tidak wajib selalu berbeda secara numerik jika kandidat lama
+  masih valid; yang wajib adalah menjalankan pemilihan ulang posisi valid.
+
+11.3 Banyak korban pada tick sama [ATURAN]
+  1. Tetapkan semua korban dari snapshot terlebih dahulu.
+  2. Kosongkan posisi lama korban-korban yang akan dipindahkan.
+  3. Alokasikan posisi acak valid untuk tiap korban dengan memperhitungkan
+     pemain yang tidak berpindah dan posisi korban yang sudah dialokasikan.
+  4. Terapkan seluruh perubahan sebagai satu hasil tick; jangan memicu
+     rangkaian penangkapan/pembebasan tambahan dari proses penempatan.
+  [ACUAN] Acak urutan alokasi jika perlu agar tidak memberi bias slot awal.
+
+  [ACUAN] Validasi map sejak awal agar selalu tersedia slot valid. Untuk N
+  pemain dengan hitbox lingkaran diameter d yang sama, N kandidat titik
+  spawn per penjara, masing-masing berjarak lebih dari 2d satu sama lain,
+  dapat menjamin setidaknya satu kandidat tidak tersentuh oleh N-1 pemain
+  lainnya. Semua kandidat juga harus valid terhadap geometri map dan batas.
+  Jika slot dipilih bergantian, jumlah pemain yang sudah menempati ruang
+  sebelum setiap alokasi tetap paling banyak N-1. Ini adalah konstruksi
+  cukup, bukan satu-satunya metode atau ukuran minimum penjara.
+  Alternatif: sampling acak dengan jumlah percobaan terbatas lalu memilih
+  kandidat valid yang sudah diverifikasi. Jangan loop tanpa batas, menaruh
+  tahanan di luar penjara, atau memaksa overlap. Jika tidak ada posisi valid,
+  itu kegagalan desain map/implementasi yang wajib diperbaiki sebelum rilis.
+
+11.4 Teleportasi dan stamina [ATURAN]
+  - Teleportasi merupakan perpindahan langsung, bukan gerak melintasi map.
+    Tidak ada kontak, tabrakan, reveal, regenerasi, atau kemenangan sepanjang
+    garis imajiner dari lokasi lama ke lokasi baru.
+  - Saat teleportasi, pemain berstatus diam; sprint sebelumnya berakhir.
+  - E pada saat penangkapan diteruskan apa adanya setelah memperhitungkan
+    perubahan stamina karena pergerakan valid sebelum teleportasi pada tick.
+    Tidak ada pemulihan instan, penalti, atau konsumsi ekstra teleportasi.
+  - Tick berikutnya, input arah dan sprint yang masih ditahan boleh berlaku
+    kembali. Tidak perlu melepas tombol. Tidak ada cooldown khusus tahanan.
+  - E>=10 + arah+sprint -> langsung sprint; E<10 -> WALK sampai pulih ke 10.
+    Tanpa arah -> IDLE, regen cepat seperti biasa.
+  - Pembebasan tidak melakukan teleportasi. Sprint yang masih berlangsung
+    boleh berlanjut ketika status berubah menjadi Mantan Tahanan.
+
+Contoh: Z1 tertangkap dengan E=8 saat sprint. Ia muncul diam dengan E=8,
+nomor T. Tick berikutnya, jika arah+sprint tetap ditahan, Z1 berjalan sampai
+E mencapai 10, lalu otomatis sprint. Jika E=30 saat tertangkap, ia dapat
+langsung sprint pada tick berikutnya dengan input yang sama.
+
+==============================================================================
+12. PEMBEBASAN DAN PEMBEBASAN BERANTAI
+==============================================================================
+12.1 Pembebas yang sah [ATURAN]
+  - Pembebas adalah pemain bebas dari tim yang sama dengan tahanan pada
+    snapshot (Pemain Benteng, Pemain Luar, atau Mantan Tahanan).
+  - Tahanan tidak menjadi pembebas awal. Ia hanya bisa menjadi penghubung
+    rantai pembebasan antar tahanan satu tim.
+  - Kontak harus langsung dengan hitbox tahanan, bukan sekadar memasuki
+    area penjara. Kontak dari luar tepi penjara juga sah.
+  - Pembebasan tidak mengubah nomor atau stamina pembebas secara langsung.
+
+12.2 Pemblokiran pembebasan [ATURAN]
+  Tahanan yang kontak dengan lawan bebas bernomor lebih kecil dari T dalam
+  tick tersebut tidak bisa dibebaskan pada tick itu. Ia tetap Tahanan dan
+  tidak menghasilkan penangkapan baru. Kontak lawan bernomor T (mantan
+  tahanan) tidak memblokir pembebasan.
+  Pemblokiran berlaku walaupun penjaga juga tertangkap pada tick yang sama,
+  karena status dan nomor penjaga dinilai dari snapshot sebelum hasil.
+  Tahanan yang diblokir tidak dapat menjadi penghubung rantai pembebasan.
+
+12.3 Pembebasan berantai sebagai graf [ATURAN]
+  Untuk setiap tim, gunakan kumpulan kontak langsung valid dalam tick:
+    1. Ambil semua tahanan tim tersebut pada snapshot.
+    2. Tandai tahanan yang disentuh penjaga yang memenuhi bagian 12.2.
+    3. Keluarkan tahanan terblokir dari graf (termasuk semua sisi kontaknya).
+    4. Hubungkan dua tahanan tersisa jika mereka berkontak langsung.
+    5. Tandai tahanan yang disentuh minimal satu pembebas sah sebagai akar.
+    6. Telusuri seluruh tahanan yang dapat dicapai dari semua akar melalui
+       rantai yang tersisa (BFS, DFS, atau metode setara).
+    7. Semua yang tercapai dibebaskan sekaligus; yang lain tetap tahanan.
+  Jalur boleh bercabang, membentuk siklus, atau mempunyai alternatif. Satu
+  jalur terputus tidak menghalangi pembebasan melalui jalur lain yang valid.
+  Tidak ada penangkapan berantai; graf ini hanya untuk pembebasan tahanan.
+
+12.4 Contoh graf (huruf = pemain; garis = kontak dalam tick yang sama)
+  A. Sederhana:
+       P --- A --- B --- C       D
+       P = pemain bebas; A,B,C,D = tahanan satu tim.
+       Hasil: A,B,C bebas; D tetap tahanan.
+
+  B. Rantai terputus:
+       P --- A --- B --- C
+                   |
+                   X (penjaga, nomor < T)
+       Hasil: A bebas; B terblokir; C tidak terjangkau dan tetap tahanan.
+
+  C. Jalur alternatif:
+                    B --- X (penjaga, nomor < T)
+                   / \
+       P -------- A   C
+                   \ /
+                    D
+       Hasil: A,D,C bebas melalui A-D-C; B tetap tahanan.
+       Jika D juga diblokir, C tidak punya jalur dan tetap tahanan.
+
+  D. Pembebas ikut tertangkap:
+       P --- A (tahanan)
+       |
+       X (lawan yang berhak menangkap P; tidak kontak A)
+       Hasil: P menjadi tahanan di penjara lawan, A tetap bebas karena P
+       sah sebagai pembebas pada snapshot.
+
+  E. Penjaga ikut tertangkap:
+       P --- A --- B (tahanan)
+       |     |
+       +-----X (penjaga, nomor < T dan > nomor P)
+       Hasil: P menangkap X; A tetap terblokir pada tick itu; B tidak bebas
+       kecuali ada jalur valid lain. Tick berikutnya, jika P masih menyentuh
+       A dan penjaga tidak lagi memblokir, A dan rantainya dapat bebas.
+
+12.5 Hasil pembebasan [ATURAN]
+  - Status berubah menjadi Mantan Tahanan, nomor tetap T.
+  - Posisi tidak berubah, tidak ada teleportasi atau stamina instan.
+  - Pemain boleh keluar penjara dan kembali ke benteng untuk reset nomor,
+    membebaskan teman, atau mencoba menang dengan menyentuh benteng lawan.
+  - Tidak ada imunitas setelah bebas. Bisa tertangkap pada tick berikutnya.
+  - Tahanan yang baru bebas tidak diproses lagi sebagai pembebas awal dalam
+    tick yang sama. Semua rantai sah telah dihitung menggunakan snapshot.
+    Tick berikutnya, ia dapat menjadi pembebas sah seperti pemain bebas lain.
+  - Kontak yang terus berlangsung dievaluasi ulang setiap tick. Tidak perlu
+    melepaskan dan menyentuh ulang untuk membebaskan setelah penjaga pergi.
+
+==============================================================================
+13. MENYENTUH BENTENG LAWAN
+==============================================================================
+13.1 Syarat kemenangan langsung [ATURAN]
+  Pemain yang bebas pada snapshot dan memiliki kontak aktual dengan benteng
+  lawan dalam tick memicu kemenangan langsung bagi timnya. Nomor tidak
+  memengaruhi syarat ini. Mantan tahanan pun dapat memenangkan pertandingan.
+  Tahanan tidak dapat menang dengan cara ini; map harus menjaga seluruh
+  area penjara dari jangkauan sentuh benteng lawan oleh tahanan.
+
+13.2 Prioritas [ATURAN]
+  - Jika pemain menyentuh benteng lawan dan memenuhi syarat tertangkap dalam
+    tick yang sama, kemenangan mengalahkan penangkapan untuk pemain tersebut.
+  - Jika penangkapan sudah diselesaikan pada tick sebelumnya, ia sudah
+    tahanan dan tidak bisa melanjutkan gerak untuk menang.
+  - Kedua tim menyentuh benteng lawan dalam tick yang sama -> SERI.
+  - Dua atau lebih pemain satu tim menyentuh benteng pada tick yang sama
+    tidak menghasilkan kemenangan ganda, tetap satu hasil pertandingan.
+  - Deteksi tidak boleh menggunakan lintasan yang terhalang tubuh penjaga
+    atau tembok. Sprint bukan kemampuan menembus penghalang.
+
+Contoh: Z1(4) bersentuhan dengan X1(0) sekaligus objek benteng X pada tick
+sama; Z1 menang. Bila tubuh X1 menghalangi Z1 sehingga kontak benteng tidak
+pernah benar-benar terjadi, Z1 tertangkap, bukan menang.
+
+==============================================================================
+14. TICK, SNAPSHOT, DAN URUTAN PEMROSESAN
+==============================================================================
+14.1 Definisi [ATURAN]
+  Tick adalah satu pembaruan simulasi dengan durasi tetap. Frame render bukan
+  tick. Semua kontak aktual yang terjadi dalam satu tick dianggap bersamaan
+  untuk kejadian menang, menangkap, memblokir, dan membebaskan. Waktu kontak
+  yang berbeda dalam tick tidak mengalahkan prioritas gameplay.
+  Urutan waktu transisi benteng sendiri tetap dipakai untuk menentukan nomor
+  terbaru (bagian 07); ini bukan pengecualian terhadap prioritas menang.
+
+  [ACUAN] Mulai pengujian dengan 60 tick/detik (dt = 1/60 detik, sekitar
+  16,67 ms). Sesuaikan jika dibutuhkan oleh engine dan ukuran hitbox. Jangan
+  memperbesar tick saat FPS turun; pertahankan langkah simulasi yang sama.
+  Substep untuk fisika/stamina tidak otomatis menjadi tick gameplay baru.
+
+14.2 Urutan satu tick [ATURAN]
+  0. Jika pertandingan telah berakhir, jangan proses gameplay baru.
+  1. Ambil input semua pemain dan suara menyerah untuk tick ini. Simpan
+     keadaan awal pemain. Tentukan durasi simulasi yang sah untuk tick.
+  2. Tentukan kondisi gerak dan laju stamina berdasarkan input, E, status
+     sprint, serta zona sendiri. Hitung perubahan terhadap waktu.
+  3. Simulasikan pergerakan simultan dengan collision, sliding, batas arena,
+     benteng, dan batas penjara sesuai status awal. Hitung lintasan aktual,
+     bukan lintasan input. Catat perubahan E selama pergerakan.
+  4. Catat seluruh kontak aktual yang terjadi atau tetap berlangsung selama
+     tick: pemain-pemain, pemain-benteng, pemain-semak. Catat waktu transisi
+     sentuh/lepas benteng dan semak, termasuk yang terjadi sementara.
+     Jangan memakai lintasan teleportasi sebagai kontak.
+  5. Proses seluruh transisi benteng sendiri sesuai waktu aktual. Perbarui
+     daftar pemain luar global; acak hanya urutan keluar yang seri.
+     Pada akhir fase ini, setiap pemain bebas yang masih menyentuh benteng
+     sendiri adalah nomor 0; pemain luar berurutan 1..K; T tidak berubah
+     kecuali mantan tahanan menyentuh benteng sendiri.
+  6. Buat SNAPSHOT status dan nomor hasil langkah 5, bersama kumpulan
+     kontak dari langkah 4. Snapshot tidak berubah selama langkah 7-8.
+  7. Hitung kandidat kejadian dari snapshot:
+       a. Tim/pemain yang menyentuh benteng lawan.
+       b. Pasangan penangkapan yang memenuhi syarat.
+       c. Tahanan yang terblokir oleh penjaga.
+       d. Tahanan yang dibebaskan (termasuk graf dan jalur alternatif).
+     Jangan langsung mengubah status, nomor, posisi, atau skor saat menelusuri
+     pasangan/graf. Gunakan himpunan korban unik untuk menghindari duplikasi.
+  8. Selesaikan konflik untuk pemain yang sama dengan prioritas:
+          MENANG  >  TERTANGKAP  >  DIBEBASKAN
+     Penjagaan tahanan adalah pemblokiran pembebasan, bukan poin tangkapan.
+     Pelaku yang ikut tertangkap tidak membatalkan aksi validnya kepada
+     pemain lain. Penjaga yang ikut tertangkap tetap memblokir pada tick itu.
+  9. Terapkan hasil secara bersamaan secara logis:
+       - Pemain pemenang langsung tidak ditangkap dalam konflik yang sama.
+       - Ubah semua korban valid menjadi T, teleportasi dengan alokasi aman.
+       - Ubah tahanan yang bebas menjadi Mantan Tahanan (T), tanpa teleport.
+       - Tambah hitungan penangkapan satu kali per korban valid.
+       - Rapikan kembali urutan pemain luar setelah semua korban dihapus.
+       - Pertahankan stamina hasil gerak, hentikan sprint korban teleportasi.
+     Tidak ada evaluasi penangkapan, gerak, atau pembebasan kedua setelah
+     teleportasi pada tick yang sama.
+ 10. Perbarui visibilitas dan reveal dari riwayat kontak semak serta posisi
+     akhir, termasuk akhir kontak karena teleportasi. Terapkan timer.
+ 11. Perbarui waktu pertandingan dan suara menyerah; tentukan hasil akhir
+     sesuai bagian 16. Jika belum berakhir, lanjutkan tick berikutnya.
+
+14.3 Mengapa ada dua tahap pembaruan nomor?
+  Tahap pertama: agar kontak benteng langsung mengubah kekuatan yang dipakai
+  untuk menilai kejadian tick tersebut. Tahap kedua: agar daftar pemain luar
+  tetap rapat setelah korban tangkapan dikeluarkan.
+  Jika nomor diubah di tengah evaluasi penangkapan, hasil bisa tergantung
+  pada urutan programmer memproses pasangan; hal ini dilarang.
+
+14.4 Konsekuensi kesepakatan simultan [ATURAN]
+  Contoh A: Z1(4) menyentuh benteng sendiri dan X1(1) dalam satu tick, serta
+  masih kontak benteng sendiri pada akhir fase gerak. Z1 menjadi 0; X1
+  tertangkap. Bila Z1 sudah tertangkap pada tick sebelumnya, hasil berbeda.
+
+  Contoh B: Z1 awalnya 0, lepas benteng lalu bersentuhan dengan X1 yang lebih
+  lama berada di luar. Z1 memperoleh urutan terbaru sebelum penangkapan;
+  bukan menangkap dengan nomor 0 yang sudah tidak berlaku.
+
+  Contoh C: Z1(4) sempat menyentuh benteng sendiri, terlepas lagi, dan tidak
+  ada pemain lain keluar lebih akhir. Nomor snapshot-nya 1. Semua kontak
+  lawan aktual di tick tersebut dinilai memakai nomor 1, termasuk kontak
+  yang terjadi sebelum sentuhan benteng. Jika ada pemain lain keluar lebih
+  akhir, Z1 mendapat nomor yang lebih besar sesuai urutan global.
+
+  Contoh D: kontak penjaga pada 4 ms, kontak benteng lawan pada 12 ms di tick
+  16,67 ms yang sama. Jika keduanya benar-benar terjadi pada lintasan fisik
+  yang valid, kemenangan berlaku. Tidak boleh menganggap kontak benteng
+  terjadi bila penjaga menghalangi gerak sehingga benteng tidak tercapai.
+
+  Contoh E: tahanan A kontak dengan penolong pada awal tick, lalu kontak
+  dengan penjaga yang berhak memblokir di akhir tick. A tetap tahanan karena
+  semua kontak tick dianggap bersamaan. Rantai juga memakai kumpulan kontak
+  aktual tick, meskipun sisi-sisi kontak tidak persis pada saat yang sama.
+
+  [RISIKO] Snapshot berbasis tick dapat memberi hasil berbeda dari simulasi
+  yang menyelesaikan setiap kejadian sesuai waktu kontak mikro. Ini adalah
+  konsekuensi aturan yang disepakati, bukan alasan menerapkan prioritas baru.
+  Tick cukup kecil dan pengujian kasus batas penting untuk fairness.
+
+==============================================================================
+15. SEMAK DAN VISIBILITAS
+==============================================================================
+15.1 Dasar [ATURAN]
+  - Tim sendiri selalu melihat anggotanya, termasuk tahanan dan pemain yang
+    tersembunyi di semak.
+  - Pemain di luar semak terlihat oleh kedua tim. Pemain tersembunyi dari
+    lawan hanya jika seluruh hitbox berada dalam satu area semak logis dan
+    tidak ada reveal aktif bagi tim lawan pada area tersebut.
+  - Bagian hitbox yang menonjol keluar semak membuat pemain terlihat.
+    Saat hitbox masuk penuh, ia langsung tersembunyi jika tidak ada reveal.
+  - Tidak ada timer 2 detik hanya karena hitbox menonjol. Timer itu khusus
+    mekanisme reveal akibat kontak semak oleh tim pengintai.
+  - Semak tidak mengubah nomor, hitbox, collision, biaya sprint, regen, atau
+    hak menangkap/membebaskan. Sprint di semak tidak membongkar persembunyian.
+
+15.2 Area logis semak [ATURAN]
+  Semak yang bertumpuk digabung sebagai satu area logis (gabungan bentuk).
+  Jika A bertumpuk B dan B bertumpuk C, ketiganya menjadi satu area logis.
+  Seluruh hitbox dapat berada di dalam gabungan bentuk tersebut. Reveal
+  berlaku untuk seluruh gabungan, bukan masing-masing aset visual.
+  Semak yang terpisah tetap mempunyai status dan timer sendiri. Semak tidak
+  boleh bertumpuk dengan zona regenerasi benteng mana pun.
+
+15.3 Reveal per semak, per tim [ATURAN]
+  Untuk setiap area semak S dan tim pengintai G (Z atau X):
+  - Jika ada minimal satu pemain G menyentuh S (tepi hitbox pun cukup),
+    reveal G untuk S aktif. Semua pemain tim lawan di S terlihat bagi G,
+    termasuk yang baru masuk saat reveal masih aktif.
+  - Pemain dari tim lawan G tidak memicu reveal bagi G hanya karena mereka
+    sendiri menyentuh semak. Tiap tim memiliki status pengintai sendiri.
+  - Ketika sentuhan terakhir pemain G pada S berakhir, mulai timer 2 detik.
+    Selama timer aktif, pemain lawan di S tetap terlihat oleh G.
+  - Jika pemain G kembali menyentuh S sebelum timer habis, timer dihentikan
+    dan reveal aktif selama kontak. Setelah kontak terakhir berakhir lagi,
+    mulai 2 detik dari awal. Timer tidak ditumpuk atau ditambahkan.
+  - Setelah timer habis dan tidak ada kontak baru, lawan yang sepenuhnya
+    berada dalam S tersembunyi kembali dari G.
+  - Jika kedua tim berada di semak yang sama, masing-masing tim memicu
+    reveal untuk dirinya, sehingga saling terlihat.
+
+  [ACUAN] Simpan jumlah pemain tim G yang menyentuh S, status kontak, dan
+  waktu berakhir reveal. Perbarui berdasarkan riwayat kontak aktual. Jika
+  kontak masih ada pada akhir tick, reveal aktif tanpa countdown; jika sudah
+  lepas, timer dihitung dari lepas terakhir. Gunakan waktu simulasi, bukan FPS.
+
+15.4 Reveal dan teleportasi [ATURAN]
+  Jika pemain menyentuh semak lalu tertangkap pada tick yang sama, kontak
+  semak tersebut tetap sah. Reveal tetap aktif dan timer 2 detik dimulai
+  ketika sentuhan terakhir berakhir (termasuk ketika teleportasi mengakhiri
+  kontak). Jangan menghapus reveal hanya karena pemain sudah dipenjara.
+  Tidak ada reveal sepanjang garis teleportasi. Kontak aktual di posisi
+  tujuan dapat menentukan visibilitas akhir dan kontak normal berikutnya;
+  tidak memicu penangkapan atau pembebasan tambahan pada tick teleportasi.
+
+15.5 Informasi yang terlihat [ATURAN]
+  INFORMASI          SENDIRI   TEMAN   LAWAN TERLIHAT  LAWAN TERSEMBUNYI
+  -----------------  --------  ------  --------------  ------------------
+  Karakter/posisi     Ya        Ya      Ya              Tidak
+  Nomor pemain       Ya        Ya      Ya              Tidak
+  Stamina             Ya        Ya      Tidak           Tidak
+  Sedang sprint      Ya        Ya      Ya              Tidak
+
+  Efek visual sprint, debu, jejak, bayangan, nama, indikator dan penanda posisi
+  tidak boleh membocorkan pemain tersembunyi. Tidak ada mekanik suara sprint
+  yang memicu reveal pada MVP. Tampilan UI boleh dirancang terpisah.
+  Informasi tak langsung dari berubahnya nomor pemain sendiri akibat lawan
+  yang keluar benteng adalah konsekuensi sah sistem global, bukan bug.
+
+  [ACUAN] Pada multiplayer, jangan hanya menyembunyikan tampilan stamina
+  lawan atau posisi tersembunyi jika data tersebut bisa dibaca langsung oleh
+  klien yang tidak berhak. Desain sinkronisasi dan anti-cheat dibahas terpisah.
+
+15.6 Contoh
+  A. Z1 sepenuhnya berada di S. X1 menyentuh tepi S. Tim X langsung melihat
+     Z1. X1 menjauh; jika tidak ada X lain kontak, reveal bertahan 2 detik.
+  B. Pada 1,5 detik setelah X1 pergi, X2 kontak S. Reveal tidak terputus;
+     saat X2 pergi, timer baru 2 detik dimulai. Tidak menjadi 2,5 detik.
+  C. Z2 masuk S bersama Z1. Tim Z tetap melihat keduanya. Tim X tidak
+     melihat mereka jika tidak ada reveal X dan hitbox keduanya masuk penuh.
+  D. Hitbox Z1 menonjol keluar lalu masuk penuh. Tanpa reveal X, Z1 langsung
+     hilang dari layar Tim X ketika hitbox masuk penuh, tanpa timer tambahan.
+  E. X1 sprint menyentuh S lalu tertangkap oleh Z1. Reveal X tetap aktif
+     hingga 2 detik setelah kontak X terakhir berakhir.
+  F. Z1 bersembunyi sambil sprint atau diam. Tidak ada efek reveal tambahan.
+     Jika X1 menabrak tubuh Z1, collision dan penangkapan tetap berlaku.
+
+==============================================================================
+16. AKHIR PERTANDINGAN, SKOR, MENYERAH, DAN SERI
+==============================================================================
+16.1 Mode permainan [ATURAN]
+  A. Tanpa batas waktu (infinity): berakhir jika ada kemenangan sentuh
+     benteng atau tim memenuhi syarat menyerah, termasuk hasil seri yang
+     diatur. Tidak berakhir hanya karena seluruh anggota tim tertangkap.
+  B. Berbatas waktu: sama seperti A, ditambah kondisi waktu habis. Jika tidak
+     ada kondisi dengan prioritas lebih tinggi, skor menentukan hasil.
+  Durasi ditentukan sebelum mulai; ukuran waktu bukan bagian angka wajib MVP.
+
+16.2 Prioritas pertandingan [ATURAN]
+  Pada akhir tick yang sah, gunakan prioritas berikut:
+
+    1. SENTUH BENTENG LAWAN
+       Satu tim berhasil -> tim tersebut menang.
+       Kedua tim berhasil pada tick yang sama -> SERI.
+    2. MENYERAH (jika tidak ada kemenangan/seri pada prioritas 1)
+       Satu tim memenuhi syarat -> tim lawannya menang.
+       Kedua tim memenuhi syarat pada tick yang sama -> SERI.
+    3. WAKTU HABIS (jika tidak ada hasil pada prioritas 1 atau 2)
+       Bandingkan skor akhir setelah semua kejadian valid tick diterapkan.
+       Skor lebih tinggi menang; skor sama -> SERI.
+
+  Prioritas ini berbeda dari prioritas konflik kejadian pemain pada bagian
+  14, tetapi keduanya konsisten. Begitu pertandingan berakhir, hasil tidak
+  boleh berubah akibat input, tangkapan, timer, atau suara berikutnya.
+  [ACUAN] Tetapkan batas waktu menggunakan jam simulasi. Jangan menerima
+  kontak dari gerak yang baru terjadi setelah batas waktu; tick terakhir
+  dapat dipotong pada batas waktu jika durasi tidak tepat kelipatan tick.
+  Seluruh kontak dalam interval terakhir yang sah tetap mengikuti prioritas.
+
+16.3 Skor mode berbatas waktu [ATURAN]
+  Skor tim = (jumlah tahanan lawan yang MASIH ada di penjara tim tersebut
+              pada akhir pertandingan * BOBOT_TAHANAN)
+             + (total penangkapan sah oleh tim * BOBOT_TANGKAP)
+
+  Nilai bawaan: BOBOT_TAHANAN = 2, BOBOT_TANGKAP = 1.
+  Bobot boleh diatur sebelum main; BOBOT_TAHANAN harus lebih besar daripada
+  BOBOT_TANGKAP. Gunakan bobot nonnegatif agar skor tetap bermakna.
+  - Total penangkapan adalah hitungan akumulatif sepanjang pertandingan.
+  - Tahanan yang masih di penjara sudah termasuk total tangkapan, sehingga
+    pada bobot bawaan bernilai 2 + 1 = 3 poin.
+  - Pemain yang pernah ditangkap lalu dibebaskan tetap menyumbang 1 poin
+    tangkapan pada bobot bawaan, tetapi tidak lagi menyumbang poin tahanan.
+  - Mantan tahanan yang ditangkap kembali menambah satu tangkapan baru.
+  - Menyentuh tahanan tidak menambah skor. Pemblokiran pembebasan bukan
+    tangkapan. Beberapa penangkap satu korban tetap dihitung satu.
+  - Skor akhir hanya menentukan pemenang jika tidak ada sentuh benteng lawan
+    atau hasil menyerah dengan prioritas lebih tinggi.
+  - Farming tangkapan dengan pembebasan dan tangkap ulang dibiarkan sah.
+    Tidak ada cooldown atau batas skor untuk korban yang sama.
+
+  Contoh: Z menangkap total 5 kali dan menahan 2 pemain X saat waktu habis.
+  X menangkap total 4 kali dan menahan 1 pemain Z.
+    Skor Z = 2*2 + 5*1 = 9. Skor X = 1*2 + 4*1 = 6. Z menang.
+  Jika pada tick terakhir X berhasil menyentuh benteng Z, X menang walaupun
+  skornya lebih rendah. Jika kedua tim menyentuh benteng, hasilnya seri.
+
+16.4 Menyerah [ATURAN]
+  - Lebih dari 50% anggota tim memilih menyerah -> tim tersebut kalah,
+    kecuali kondisi dengan prioritas lebih tinggi terjadi pada tick sama.
+  - Tepat 50% belum cukup. Ambang = floor(jumlah anggota tim/2) + 1.
+  - Setiap anggota memiliki satu suara aktif atau tidak aktif. Tahanan tetap
+    termasuk anggota dan boleh memberikan suara.
+  - Suara boleh dibatalkan selama syarat menyerah belum terpenuhi. Setelah
+    kondisi akhir diputuskan, suara tidak bisa mengubah hasil.
+  - Suara kedua tim dinilai bersama per tick, bukan siapa diproses dahulu.
+    Jika keduanya mencapai ambang pada tick sama dan tidak ada hasil sentuh
+    benteng, pertandingan seri.
+  [ACUAN] Gunakan keadaan suara akhir yang sah pada tick untuk mencegah
+  penghitungan klik berulang sebagai beberapa suara. Roster awal menjadi
+  dasar ambang; kebijakan putus koneksi akan ditentukan terpisah.
+
+    Anggota tim : 1  2  3  4  5  6  7  8
+    Minimal suara: 1  2  2  3  3  4  4  5
+  Contoh: 2v2 memerlukan dua suara; 5v5 memerlukan tiga suara.
+
+16.5 Semua anggota satu tim tertangkap [ATURAN]
+  Tidak otomatis kalah. Tim penangkap masih harus menyentuh benteng lawan,
+  menerima hasil menyerah lawan, atau menunggu waktu habis (mode waktu).
+  Jika semua pemain Tim Z menjadi tahanan, tidak ada anggota bebas Z yang
+  dapat memulai pembebasan. Tim X bisa mengakhiri permainan dengan benteng.
+  [RISIKO] Dalam mode infinity, tim X bisa sengaja tidak mengakhiri permainan
+  sementara Tim Z tidak menyerah. Kondisi ini sengaja dipertahankan. Tidak
+  ada timer khusus, pengakhiran paksa, atau kekalahan otomatis pada MVP.
+  Pada permainan normal, kedua tim tidak mungkin kehilangan semua pemain
+  bebas pada tick yang sama lewat penangkapan saja: setidaknya satu pemain
+  bebas dengan nomor terkecil global tidak dapat ditangkap lawan.
+
+==============================================================================
+17. BALANCING STAMINA DAN RUMUS KECEPATAN
+==============================================================================
+17.1 Konfigurasi awal yang disepakati
+  V = kecepatan berjalan (nilai dunia ditentukan map; contoh V=4 unit/s).
+  M = 1,5; C = 25; Rw = 3; Ri = 15; B = 0,15; E_min = 10; E_max = 100.
+  Durasi sprint penuh: Ts = 100/C = 4 detik.
+  Durasi sprint dari E_min: 10/C = 0,4 detik.
+
+  PEMULIHAN STAMINA         NORMAL         BENTENG SENDIRI
+  ------------------------  -------------  ----------------
+  0 -> 10 sambil berjalan   3,3333 s       2,8986 s
+  0 -> 10 sambil diam       0,6667 s       0,5797 s
+  0 -> 100 sambil berjalan  33,3333 s      28,9855 s
+  0 -> 100 sambil diam      6,6667 s       5,7971 s
+  100 -> 0 sprint           4 s            4 s
+
+  Bonus 15% terhadap laju regen mengurangi waktu pemulihan sebesar
+  1 - 1/1,15 = sekitar 13,04%, bukan 15% dari waktu. Pemain diam di area
+  sendiri menghemat sekitar 0,87 detik untuk pemulihan penuh.
+
+17.2 Sprint berulang sambil terus bergerak
+  Untuk jangka panjang, setelah pengaruh stamina awal tidak dominan:
+    C * t_sprint = Rw * t_walk
+    Fraksi waktu sprint, Ps = Rw / (C + Rw)
+    V_avg = V * (1 + (M - 1) * Ps)
+    Keuntungan kecepatan = (M - 1) * Ps * 100%
+
+  Dengan konfigurasi awal normal:
+    Ps = 3/(25+3) = 10,7143% waktu sprint.
+    V_avg = 1,053571 V, sekitar 105,36% kecepatan berjalan.
+  Di zona regen sendiri: ganti Rw menjadi 3,45.
+    Ps = 3,45/28,45 = 12,1265%; V_avg = sekitar 1,060633 V.
+
+  Setelah sprint awal 4 detik dan E habis, pemain yang terus menahan
+  tombol sprint akan mengulangi sekitar 3,33 detik berjalan, lalu 0,4 detik
+  sprint di area normal. Pemain sering berada pada stamina 0..10.
+  Ini bukan bug karena restart otomatis memang disepakati.
+
+  Keuntungan 5,36% adalah rata-rata jangka panjang, bukan batas kecepatan
+  untuk setiap durasi perjalanan. Pada perjalanan pendek dari E=100, sprint
+  awal dapat memberi keuntungan lebih besar. Pemain yang terus sprint
+  tetap lebih cepat pada lintasan bebas dibanding pemain hanya berjalan,
+  tetapi tidak menyimpan cadangan untuk situasi mendadak.
+
+17.3 Sprint diselingi diam
+    V_avg_idle = M * V * Ri / (C + Ri)
+  Normal: 1,5*15/(25+15) = 0,5625 V (56,25% dari kecepatan berjalan).
+  Zona sendiri: 1,5*17,25/(25+17,25) = sekitar 0,6124 V (61,24%).
+  Diam untuk regen menguntungkan persiapan serangan/pengejaran, tetapi bukan
+  cara tercepat menempuh perjalanan panjang dengan parameter ini.
+
+17.4 Tiga strategi yang diinginkan
+  A. Menahan sprint terus: keunggulan mobilitas awal, cadangan stamina kecil
+     setelah habis, sulit melakukan sprint panjang saat ancaman mendadak.
+  B. Berjalan dan menyimpan stamina: lebih lambat saat perjalanan awal,
+     memiliki sprint penuh saat berhadapan dengan lawan.
+  C. Bersembunyi atau diam untuk pulih: mengorbankan waktu perpindahan untuk
+     menyiapkan sprint berikutnya, berguna untuk penyergapan atau pertahanan.
+  Semua strategi sah. Pengaturan stamina bukan larangan untuk terus bergerak.
+
+17.5 Target balancing [ACUAN]
+  - Sprint taktis: tambahan kecepatan sekitar 45-60%.
+  - Sprint penuh: sekitar 3-6 detik.
+  - Fraksi sprint berkelanjutan: sekitar 8-12% di area normal.
+  - Keuntungan kecepatan jangka panjang: sekitar 4-7%.
+  - Ri sekitar 4-6 kali Rw sebagai titik awal.
+  - Target ini bukan standar universal dan boleh dilampaui oleh contoh map
+    alternatif; konfigurasi awal dipertahankan sampai ada hasil playtest.
+
+  Jika ingin menentukan Rw dari target fraksi sprint p (0<p<1):
+    Rw = C*p/(1-p)
+  Jika ingin keuntungan kecepatan relatif g (misalnya 0,05 = 5%):
+    p = g/(M-1), dengan 0 < g < M-1.
+    Rw = C*g/(M-1-g)
+  Jika ingin durasi sprint penuh Ts: C = 100/Ts.
+  Jika ingin waktu pemulihan penuh diam Tr: Ri = 100/Tr.
+  Contoh: Ts=4, M=1,5, target keuntungan g=0,05 -> C=25,
+  Rw=25*0,05/(0,5-0,05)=2,78/s; nilai awal 3/s dekat target tersebut.
+
+==============================================================================
+18. LIMA KONFIGURASI PROTOTIPE DAN SKALA MAP
+==============================================================================
+18.1 Lima contoh [ACUAN]
+  Asumsi satuan dunia yang sama, kecepatan jalan V=4 unit/s. D_map adalah
+  panjang lintasan efektif dari posisi keluar benteng sendiri hingga posisi
+  yang memungkinkan menyentuh benteng lawan. Ini bukan panjang/luas map
+  keseluruhan atau jarak pusat dua benteng. Tidak ada hambatan dinamis.
+  Nilai B=15%, E_max=100, E_min=10 berlaku untuk semua contoh.
+
+  PARAMETER                  A KECIL    B STANDAR  C SEDANG   D BESAR    E LUAS
+  -------------------------  ---------  ---------  ---------  ---------  ---------
+  Jarak efektif (unit)       48         64         80         96         120
+  V jalan (unit/s)           4          4          4          4          4
+  M sprint                   1,45       1,50       1,50       1,60       1,60
+  V sprint (unit/s)          5,8        6          6          6,4        6,4
+  Sprint penuh (s)           3          4          5          5          6
+  C (poin/s)                 100/3      25         20         20         100/6
+  Rw (poin/s)                3          3          2,5        2,5        2
+  Ri (poin/s)                16         15         14         13         12
+  Waktu jalan (s)            12         16         20         24         30
+  Jarak 1 sprint (unit)      17,4       24         30         32         38,4
+  Cakupan 1 sprint (%)       36,25      37,50      37,50      33,33      32,00
+  Waktu 1 sprint+jalan (s)   10,65      14,00      17,50      21,00      26,40
+  Fraksi sprint lama (%)     8,26       10,71      11,11      11,11      10,71
+  Untung kecepatan lama (%)  3,72       5,36       5,56       6,67       6,43
+  Pulih penuh diam (s)       6,25       6,67       7,14       7,69       8,33
+
+  Konfigurasi B = REKOMENDASI AWAL yang sesuai parameter disepakati.
+  Konfigurasi A,C,D,E hanya alternatif referensi bila tempo map perlu diubah;
+  bukan berarti parameter stamina otomatis berubah menurut ukuran map.
+  Uji B untuk 2v2 dan 3v3 sebelum mengganti beberapa variabel sekaligus.
+  Durasi pada tabel bersifat ideal, tidak memperhitungkan collision, rute
+  memutar, penjaga, dan sprint tambahan setelah regenerasi.
+
+18.2 Rumus skala map
+  Ts = 100/C                      (detik sprint penuh)
+  Vs = V*M                        (unit/detik sprint)
+  Ds = V*M*Ts                     (jarak sekali sprint penuh)
+  F  = Ds/D_map                   (proporsi map yang tercakup sekali sprint)
+  D_map = Ds/F                    (jarak efektif benteng yang diinginkan)
+  T_walk = D_map/V                (waktu jalan biasa)
+
+  Jika satu sprint penuh digunakan lalu berjalan tanpa sprint tambahan:
+    Bila D_map <= Ds: T_travel = D_map/(V*M)
+    Bila D_map >  Ds: T_travel = Ts + (D_map-Ds)/V
+
+  Target awal F sekitar 0,30-0,40 agar satu kali sprint tidak cukup untuk
+  mencapai benteng lawan. D_map harus diuji melalui rute terpendek yang
+  benar-benar dapat dilalui hitbox pemain, bukan sekadar garis lurus pusat.
+
+  Contoh konfigurasi B:
+    V=4, M=1,5, C=25 -> Ts=4, Vs=6, Ds=24 unit.
+    F=0,375 -> D_map=24/0,375=64 unit.
+    T_walk=64/4=16 detik.
+    T_travel=4+(64-24)/4=14 detik.
+  Keuntungan satu sprint penuh untuk rute 64 unit adalah 2 detik; pemain
+  bisa sprint ulang setelah regenerasi jika memilih menahan tombol terus.
+
+18.3 Jika ukuran map sudah ditentukan
+  Misal jarak efektif D diketahui, dan ingin cakupan sprint F:
+    Ts = F*D/(V*M)
+    C  = 100*V*M/(F*D)
+  Gunakan rumus ini sebagai referensi untuk menyesuaikan biaya sprint, bukan
+  mengubah angka di tengah pertandingan. Setelah memilih C, cek kembali
+  Rw, Ri, fraksi sprint jangka panjang, dan waktu pemulihan.
+  Jika map terlalu besar pada layar top-down, ubah rute/kecepatan/skalanya
+  daripada hanya memperbesar ukuran arena. Pastikan nomor dan indikator
+  stamina masih terbaca pada perangkat sasaran.
+
+==============================================================================
+19. PANDUAN GEOMETRI DAN DESAIN MAP
+==============================================================================
+19.1 Benteng dan jarak antarobjek [ATURAN]
+  Kedua benteng harus cukup jauh sehingga pemain nomor 0 dari tim berbeda
+  tidak bisa bersentuhan. Benteng harus dapat disentuh dari sisi yang
+  memungkinkan serangan; ukuran dan ruang di sekelilingnya harus mencegah
+  seluruh akses tertutup permanen hanya karena tim bertahan diam di tempat.
+  Penjara berada relatif dekat dengan benteng pemilik, tetapi di luar zona
+  regen dan tidak dalam jangkauan sentuh benteng oleh tahanan. Semua titik
+  awal dan spawn harus valid terhadap tembok, hitbox, serta batas map.
+
+19.2 Benteng melingkar [ACUAN]
+  Jika R = radius benteng padat, r = radius hitbox pemain (sama untuk semua),
+  pusat pemain yang tepat menempel benteng berjarak R+r dari pusat benteng.
+  Agar n pemain awal dapat ditempatkan merata tanpa overlap:
+    2*(R+r)*sin(pi/n) >= 2*r, untuk n >= 2.
+  Beri margin tambahan agar mereka tidak langsung saling menghalangi.
+  Untuk n=1 cukup satu posisi valid. Sudut dalam radian.
+
+  Pemeriksaan awal penutupan akses oleh n penjaga statis yang menempel:
+    n * 4 * asin(r/(R+r)) < 2*pi
+  Besaran 4*asin(...) adalah lebar sudut posisi pusat penyerang yang
+  bertabrakan atau kontak dengan satu penjaga pada lingkaran sentuh benteng.
+  Jika totalnya kurang dari 2*pi, ada bagian lingkaran sentuh yang tidak
+  tercakup oleh penjaga statis dalam model ideal tersebut. Rumus ini tidak
+  menjamin lintasan masuk aman dari luar atau penyerang pasti menang.
+  Periksa juga tembok, bentuk benteng, posisi penjaga bergerak, dan jalur
+  pendekatan dengan hitbox nyata. Jangan menyamakan rumus dengan ukuran wajib.
+
+  Contoh [ACUAN], bukan ukuran final: r=0,5 unit, R=3 unit, n=5 pemain.
+    Lingkaran pusat pemain: R+r=3,5 unit.
+    Jarak pusat dua posisi awal bersebelahan = 2*3,5*sin(pi/5)=4,11 unit,
+    lebih dari diameter pemain 1 unit.
+    Total lebar sudut blokade ideal = 5*4*asin(0,5/3,5)=2,87 radian,
+    kurang dari 2*pi. Ada sudut sentuh yang tidak tercakup oleh model ini.
+  Tetap perlu uji blockade dari luar, penjaga nomor 0, dan serangan tim.
+
+19.3 Zona regenerasi [ACUAN]
+  Untuk benteng melingkar, radius zona regen sebaiknya lebih besar daripada
+  R+r agar pemain nomor 0 memperoleh bonus dan pemain bisa bergerak di zona
+  tanpa harus menyentuh benteng.
+    R_regen = R + r + L, L > 0 (lebar tambahan bagi pusat pemain).
+  Contoh: R=3, r=0,5, L=2 -> radius zona 5,5 unit. Nilai L hanya contoh;
+  ukuran akhir ditetapkan saat playtest. Jangan memberi bonus regen di luar
+  batas karena sebagian hitbox masih menyentuh zona.
+
+19.4 Ukuran penjara [ATURAN dan ACUAN]
+  - Kapasitas mengikuti jumlah pemain maksimum, termasuk kemungkinan pemain
+    bebas dari kedua tim memasuki penjara bersamaan dengan tahanan.
+  - Sediakan ruang untuk bergerak, membentuk rantai, mencoba menghindari
+    penjaga, dan mendekati tepi. Penjara terlalu sempit menghilangkan fungsi
+    sprint dan dapat membuat spawn valid mustahil.
+  - Pemilihan bentuk lingkaran/oval dapat mengurangi risiko terjebak sudut,
+    tetapi bentuk persegi juga sah. Tidak ada perlindungan khusus tahanan.
+  - Penjara tidak boleh memotong objek padat, benteng, zona regen, atau
+    batas arena dengan cara yang membuat batas status atau spawn ambigu.
+  - Validasi slot spawn menggunakan prinsip bagian 11. Bentuk dan ukuran
+    sebenarnya ditentukan dari hasil pengujian, bukan sekadar luas total.
+  [ACUAN] Bila memakai kandidat titik spawn, grid dengan jarak antartitik
+  lebih dari 2d dapat menjadi titik awal, selama setiap hitbox sepenuhnya
+  muat di dalam penjara. Tidak harus ada penanda visual pada titik tersebut.
+
+19.5 Semak dan jalur [ATURAN dan ACUAN]
+  - Semak harus cukup besar untuk menampung seluruh hitbox agar persembunyian
+    dapat berfungsi. Untuk lingkaran, R_semak >= r; beri ruang ekstra untuk
+    gerakan, sehingga rekomendasi praktis R_semak > r.
+  - Variasikan semak individu dan kelompok; semak bertumpuk menjadi satu
+    area logis dan tidak bertumpuk dengan zona regen.
+  - Jalur sempit diperbolehkan, tetapi hindari satu jalur wajib yang dapat
+    dikunci permanen oleh satu pemain atau beberapa pemain yang diam.
+  - Sebagai acuan, jalur yang ingin dilalui dua pemain berdampingan harus
+    lebih lebar dari dua diameter hitbox (tambahkan margin collision).
+  - Berikan rute alternatif ke benteng dan penjara untuk memungkinkan
+    penyergapan, pengalihan perhatian, dan kerja sama tim.
+
+19.6 Kesetaraan map [ACUAN]
+  - Posisi benteng, penjara, jalur, semak, dan posisi awal kedua tim sebaiknya
+    simetris atau setara secara waktu tempuh dan kesempatan menyerang.
+  - Periksa jarak efektif rute terpendek dari masing-masing benteng, bukan
+    hanya jarak visual. Periksa juga rute penyelamatan dan zona penjagaan.
+  - Kamera top-down memperlihatkan arena; pertahankan keterbacaan nomor,
+    ukuran karakter, dan indikator pada layar yang menjadi target.
+
+==============================================================================
+20. CONTOH JALANNYA PERTANDINGAN
+==============================================================================
+20.1 Contoh 2v2, mode tanpa batas waktu (T=5)
+  Tim Z: Z1, Z2. Tim X: X1, X2. P=Tahanan, M=Mantan Tahanan.
+  Semua kontak pada contoh diasumsikan benar-benar terjadi secara fisik.
+  Kejadian setiap baris selesai pada tick terpisah kecuali disebut lain.
+
+  NO  KEJADIAN                                           Z1  Z2 | X1  X2
+  --  -------------------------------------------------  --  -- | --  --
+   0  Awal: semua menyentuh benteng sendiri               0   0 |  0   0
+   1  Z1 keluar                                           1   0 |  0   0
+   2  X1 keluar                                           2   0 |  1   0
+   3  X1(1) menangkap Z1(2); tangkapan X=1                5P   0 |  1   0
+   4  Z2 keluar                                           5P   1 |  2   0
+   5  Z2(1) menangkap X1(2); tangkapan Z=1                5P   1 | 5P   0
+   6  X2 keluar                                           5P   2 | 5P   1
+   7  Z2 membebaskan Z1 dari tepi penjara                 5M   2 | 5P   1
+   8  X2(1) kontak Z2(2) dan Z1(5M) langsung;
+      keduanya tertangkap; tangkapan X=3                  5P  5P | 5P   1
+   9  X2 berjalan ke benteng Z dan menyentuhnya. TIM X MENANG.
+
+  Langkah 8 tidak mengakhiri pertandingan. X2 tetap harus mencapai benteng
+  Z, kecuali kedua pemain Z memilih menyerah sebelum itu.
+  Jika waktu habis antara langkah 8 dan 9 pada mode waktu:
+    Skor X = 2*2 + 3 = 7; Skor Z = 1*2 + 1 = 3. X menang.
+
+20.2 Contoh penggunaan stamina saat mengejar
+  Asumsi lintasan lurus bebas hambatan, V=4, Vs=6, tanpa bonus zona.
+  Z1 nomor 1, E=100; X1 nomor 3, E=20. Jarak kosong antartepi hitbox 3 unit.
+  Keduanya sprint ke arah yang sama, maka jarak antarmereka tidak berubah
+  selama keduanya masih sprint. X1 hanya sanggup 0,8 detik sprint; Z1 masih
+  memiliki E=80 setelah 0,8 detik. Saat X1 berjalan dengan V=4, Z1 sprint
+  dengan Vs=6, sehingga jarak menyusut 2 unit/detik. Jika X1 terus berjalan
+  lurus, Z1 mencapai kontak sekitar 1,5 detik kemudian (total 2,3 detik).
+  X1 belum pulih ke 10 pada saat kontak (1,5*3=4,5), sehingga Z1 menangkap X1.
+  Jika X1 mengubah rute atau mencapai benteng/semak, hasil bisa berbeda.
+  Keunggulan sprint di sini membantu menciptakan kontak, tetapi nomor tetap
+  menentukan siapa menangkap siapa.
+
+20.3 Contoh pulang benteng sambil memulihkan stamina
+  Z1 nomor 4, E=40; X1 nomor 1, E=70. Z1 berjalan selama 2 detik penuh di
+  zona sendiri, E menjadi 46,9. Nomornya masih 4 jika tidak ada pergeseran
+  global. Z1 lalu menyentuh benteng sendiri dalam tick yang sama ketika X1
+  menyentuh Z1. Jika Z1 masih menyentuh benteng pada snapshot, Z1 menjadi 0
+  dan menangkap X1. E tidak tiba-tiba penuh. Saat keluar lagi, Z1 memperoleh
+  nomor terbaru sesuai urutan dan tetap memiliki E hasil pergerakan.
+
+20.4 Contoh penyelamatan menggunakan sprint
+  Z1 dan Z2 adalah tahanan bernomor T, saling menyentuh. Z3 bebas dan menyimpan
+  stamina untuk sprint ke tepi penjara. X1 menempel pada Z1 (nomor < T),
+  sehingga kontak Z3 dengan Z1 tidak membebaskan Z1 atau Z2 melalui Z1.
+  Jika Z3 berhasil menyentuh Z2 langsung dan Z2 tidak terblokir, Z2 bebas;
+  Z1 tetap tahanan. Jika penjaga pergi atau tertangkap, kontak yang masih
+  berlangsung pada tick berikutnya dapat membebaskan Z1. Z2 dapat memilih
+  kabur ke benteng sendiri untuk memperbarui nomor atau membantu temannya.
+
+20.5 Contoh sprint otomatis pada rute map
+  Konfigurasi B, D=64 unit, V=4, Vs=6, E=100, seluruh lintasan regen normal.
+  - Jalan terus: 16 detik, E akhir 100.
+  - Sprint penuh sekali lalu jalan: 4 s sprint (24 unit), 10 s jalan
+    (40 unit), total 14 s, E akhir 30.
+  - Jalan lebih dulu, simpan sprint penuh untuk akhir: 10 s jalan,
+    4 s sprint, total 14 s, E akhir 0; sprint tersedia ketika mendekat.
+  - Tahan sprint terus: setelah 4 s, sisa jarak 40 unit. Pemain mengulangi
+    jalan 3,333 s dan sprint 0,4 s. Dua siklus mencakup sekitar 31,47 unit;
+    sisa 8,53 unit ditempuh berjalan sekitar 2,13 s. Total sekitar 13,6 s,
+    E akhir sekitar 6,4. Ini estimasi ideal tanpa rintangan/bonus benteng.
+  Kesimpulan: menahan sprint sedikit lebih cepat daripada sekali sprint,
+  tetapi waktu pemakaian sprint dan cadangan stamina berbeda. Penyerang
+  yang menyimpan sprint memiliki keuntungan taktis saat bertemu penjaga.
+
+==============================================================================
+21. KASUS KHUSUS DAN HASIL YANG DIHARAPKAN
+==============================================================================
+K01 Nomor sama: hanya 0 dan T boleh sama. Dua mantan tahanan lawan bernomor
+    T tidak menangkap; tubuh tetap padat. Nomor 0 kedua tim tidak dapat
+    kontak pada map valid.
+K02 Dua atau lebih pemain keluar bersama: nomor unik lewat urutan acak
+    untuk kejadian yang tidak dapat dibedakan waktunya.
+K03 Menyentuh lalu meninggalkan benteng dalam satu tick: reset sah, urutkan
+    kembali. Gunakan nomor snapshot akhir fase transisi benteng.
+K04 Kembali benteng sendiri dan kontak lawan pada tick sama: bila masih
+    menyentuh benteng di snapshot, nomor 0 menangkap lawan bernomor >0.
+K05 Keluar benteng dan kontak lawan pada tick sama: gunakan nomor baru,
+    tidak ada kekebalan 0 setelah snapshot menetapkan pemain sudah keluar.
+K06 Keluar-masuk berulang: sah tanpa cooldown atau stamina instan.
+K07 Satu pemain menyentuh banyak lawan: evaluasi setiap kontak langsung;
+    bisa menangkap beberapa lawan atau ikut tertangkap pada tick sama.
+K08 Kontak penangkapan tidak menjalar ke lawan yang tidak disentuh langsung.
+K09 Banyak penangkap menyentuh satu korban: satu korban, satu poin tangkapan
+    dasar, satu teleportasi, bukan jumlah penangkap.
+K10 Penangkap ikut tertangkap: aksi valid terhadap korban lain tetap berlaku.
+K11 Sentuh benteng lawan versus tertangkap: pada tick sama, menang;
+    jika sudah ditangkap pada tick sebelumnya, tidak dapat menang.
+K12 Kedua tim menyentuh benteng lawan pada tick sama: seri.
+K13 Tahanan disentuh penolong dan penjaga bernomor <T: tetap tahanan, tanpa
+    tangkapan baru. Kontak mantan tahanan lawan bernomor T tidak memblokir.
+K14 Pembebas ikut tertangkap: pembebasan tetap berlaku jika tahanan tidak
+    terblokir dan pembebas valid pada snapshot.
+K15 Penjaga ikut tertangkap: penjaga tetap memblokir pembebasan tick itu.
+K16 Tahanan menyentuh tahanan: tidak bebas sendiri; hanya membentuk rantai.
+K17 Rantai putus: tahanan terblokir tidak dapat menjadi penghubung. Jika ada
+    jalur alternatif, tahanan yang terjangkau lewat jalur tersebut bebas.
+K18 Tahanan baru bebas: T, tidak teleport, belum bisa jadi pembebas awal
+    baru pada tick yang sama; dapat membebaskan pada tick selanjutnya.
+K19 Mantan tahanan: boleh menang, membebaskan, berjalan dan sprint; tidak
+    dapat menangkap; dapat tertangkap ulang dan memberi poin baru.
+K20 Penangkapan dalam penjara: pemain bebas yang kalah tetap dipindahkan ke
+    posisi acak valid di penjara, walaupun sebelum itu sudah di sana.
+K21 Tahanan baru tidak boleh overlap pemain mana pun; jika tidak ada slot
+    valid, perbaiki desain map, jangan paksa overlap/keluar penjara.
+K22 Semua anggota satu tim tertangkap: permainan tetap berjalan sampai
+    kondisi kemenangan, menyerah, atau waktu yang sah.
+K23 Sprint sedang aktif dan E=8: lanjut sampai nol jika input tetap aktif.
+K24 Berhenti sprint pada E=8: tidak mulai lagi sebelum E>=10.
+K25 E=0, tahan arah+sprint: jalan hingga 10 lalu otomatis sprint.
+K26 Sprint tanpa arah: IDLE, regen cepat. Arah efektif nol diperlakukan sama.
+K27 Sprint aktif menabrak penghalang: tetap konsumsi; jalan terhalang tetap
+    regen WALK. Jangan memberi regen IDLE hanya karena posisi tidak berubah.
+K28 Sprint diagonal: sama cepat dengan sprint lurus; arah dinormalisasi.
+K29 Zona regen sendiri: masuk tidak reset nomor; hanya laju regen +15%.
+    Lawan tidak menerima bonus. Sprint tetap -25/s.
+K30 Menyentuh benteng sendiri tidak memberi stamina penuh atau bonus instan.
+K31 Stamina habis di tengah tick: jangan memberi sprint gratis; sisa waktu
+    beralih ke gerak yang sah dengan biaya/regen sesuai durasi.
+K32 Tertangkap saat sprint: teleport diam, E tetap; input yang ditahan dapat
+    berlaku kembali pada tick berikutnya dengan threshold mulai 10.
+K33 Dibebaskan saat sprint: tidak teleport, sprint boleh diteruskan.
+K34 Teleportasi tidak menyentuh pemain, benteng atau semak sepanjang garis
+    antara posisi lama dan baru. Tidak ada kejadian gameplay tambahan.
+K35 Kontak berlangsung setelah penjaga pergi: evaluasi lagi tiap tick,
+    tidak perlu collision-enter baru.
+K36 Tabrakan simetris antarpemain: tidak saling tembus, dorong atau menang
+    prioritas fisik berdasarkan nomor. Sliding/menjauh tetap boleh.
+K37 Lintasan sprint terhalang tembok/pemain: jangan hitung kontak yang
+    sebenarnya tidak tercapai. Tidak ada tangkapan melalui tembok.
+K38 Pemain tersembunyi tetap memiliki hitbox. Kontak dan tabrakan tetap sah.
+K39 Hitbox menonjol dari semak: terlihat tanpa tambahan timer reveal.
+K40 Sprint dalam semak: tetap tersembunyi jika seluruh syarat terpenuhi.
+K41 Sentuh semak lalu tertangkap: reveal sah, timer 2 detik sejak kontak
+    terakhir lepas; jangan hilangkan reveal karena teleportasi.
+K42 Banyak pemain menyentuh semak: timer baru mulai jika semua kontak tim
+    pengintai berakhir; re-entry menghentikan countdown, bukan menumpuknya.
+K43 Semak bertumpuk: satu area logis; timer per tim untuk seluruh area.
+K44 Waktu habis bersamaan sentuh benteng: sentuh benteng menang prioritas.
+K45 Kedua tim menyerah: seri jika tidak ada sentuh benteng pada tick sama.
+K46 Menyerah bersamaan waktu habis: menyerah diprioritaskan atas skor.
+K47 Suara tepat 50%: belum menyerah. Boleh membatalkan suara sebelum ambang
+    terpenuhi. Setelah pertandingan berakhir, hasil tidak dapat dibatalkan.
+K48 Waktu habis dengan skor sama: seri jika tidak ada prioritas lebih tinggi.
+K49 Pemain baru tertangkap membuka jalur: tidak mengulang fase pergerakan
+    tick ini; pemain lain memakai ruang tersebut pada tick berikutnya.
+K50 Nomor 0 saat mengelilingi benteng: tetap 0 jika kontak berlanjut; hindari
+    perubahan nomor akibat noise numerik, bukan kontak yang benar-benar lepas.
+
+==============================================================================
+22. TABEL RINGKAS DAN INVARIANT SISTEM
+==============================================================================
+22.1 Hak tiap status
+  STATUS          NOMOR  MENANGKAP      DITANGKAP        BEBASKAN  MENANG*
+  --------------  -----  -------------  ---------------  --------  -------
+  Pemain Benteng  0      lawan >0       Tidak            Ya        Ya
+  Pemain Luar     1..K   lawan >nomor   oleh lawan <nomor Ya       Ya
+  Mantan Tahanan  T      Tidak          oleh lawan <T     Ya       Ya
+  Tahanan         T      Tidak          Tidak (sudah T)   Tidak    Tidak
+  * MENANG = hak menjadi pemicu sentuh benteng lawan, bila kontak mungkin.
+  Tahanan dapat menjadi penghubung rantai, bukan pembebas awal. Tahanan
+  hanya bisa bergerak di penjara; status lain bergerak bebas di area sah.
+  Semua status boleh diam, berjalan, sprint sesuai input dan stamina.
+
+22.2 Perubahan nomor
+  KEJADIAN                      NOMOR PELAKU       URUTAN LAIN
+  ----------------------------  ----------------  ---------------------------
+  Sentuh benteng sendiri        0                 Lepas dari daftar jika ada
+  Lepas benteng sendiri         terbaru           Sisipkan di depan daftar
+  Beberapa keluar bersamaan     unik              Geser pemain luar lama
+  Tertangkap (pemain luar)      T                 Hapus lalu rapikan daftar
+  Tertangkap (mantan tahanan)   T                 Tidak berubah karena pelaku
+  Dibebaskan                    T                 Tidak berubah karena pelaku
+  Menangkap/membebaskan         tidak reset       Dapat berubah tidak langsung
+
+22.3 Invariant yang harus selalu benar setelah penyelesaian setiap tick
+  I01. 0 <= E <= 100 untuk semua pemain.
+  I02. Pemain berada tepat pada satu status utama.
+  I03. Status Benteng memiliki 0 dan kontak benteng sendiri yang valid.
+  I04. Daftar pemain luar memiliki K anggota, tanpa duplikasi; nomor tepat
+       1..K, tanpa lubang; K <= N.
+  I05. T=N+1 tetap untuk roster awal; tidak ada nomor luar sama dengan T.
+  I06. Hanya 0 dan T boleh sama. Tahanan dan mantan tahanan tidak berada
+       dalam daftar nomor luar sampai transisi benteng yang sah.
+  I07. Setiap tahanan seluruh hitbox-nya berada di penjara yang benar.
+  I08. Hitbox fisik tidak saling bertumpuk atau menembus benda padat.
+       Kontak tepi sah; toleransi numerik kecil bukan jangkauan ekstra.
+  I09. Total tangkapan setiap tim tidak berkurang dan bertambah hanya untuk
+       korban yang sebelumnya bebas dan benar-benar ditangkap.
+  I10. Jumlah tahanan yang sedang ditahan <= total tangkapan tim terkait.
+  I11. Tidak ada bonus stamina instan akibat perubahan nomor/status/lokasi.
+  I12. Tidak ada konsumsi dan regen dalam interval waktu yang sama untuk
+       satu pemain. Sprint tidak mulai dari E<10, kecuali meneruskan sprint
+       yang sudah aktif. Teleport menghentikan sprint.
+  I13. Satu korban hanya mengalami satu teleportasi penangkapan per tick.
+  I14. Tidak ada penangkapan/pembebasan baru dari lintasan teleportasi.
+  I15. Snapshot tidak berubah selama evaluasi semua kejadian dalam tick.
+  I16. Tim melihat anggota sendiri; lawan tidak dapat melihat stamina atau
+       posisi/nomor/efek sprint pemain lawan yang tersembunyi.
+  I17. Reveal memiliki state dan timer per area logis dan per tim.
+  I18. Hasil pertandingan terminal tidak dapat diubah oleh tick berikutnya.
+
+==============================================================================
+23. CHECKLIST PENGUJIAN LOGIKA
+==============================================================================
+Daftar berikut adalah skenario uji yang direncanakan, bukan laporan bahwa
+kode/prototipe sudah lulus pengujian. Gunakan snapshot/posisi awal terkontrol,
+catat input, kontak aktual, nomor, E, skor, posisi dan hasil akhir tiap tick.
+Uji unit untuk aturan murni, uji integrasi untuk interaksi collision/tick,
+dan playtest untuk rasa kontrol serta balancing.
+
+  ID   PENGUJIAN                                    HASIL YANG DIHARAPKAN
+  ---- -------------------------------------------  --------------------------
+  [ ] N01 Satu pemain keluar benteng                Nomor 1, luar lama +1
+  [ ] N02 Banyak pemain keluar waktu yang sama      Nomor unik, acak sekali
+  [ ] N03 Pemain keluar pada waktu berbeda          Terakhir keluar terkuat
+  [ ] N04 Banyak pemain kembali/tertangkap          Urutan rapat, unik
+  [ ] N05 Mantan tahanan pulang lalu keluar         T -> 0 -> urutan baru
+  [ ] N06 Kontak benteng singkat satu tick           Transisi tetap tercatat
+  [ ] N07 Pulang dan kontak lawan satu tick          Nomor 0 sebelum tangkap
+  [ ] N08 Keluar dan kontak lawan satu tick          Nomor luar baru berlaku
+  [ ] N09 Acak urutan iterasi pemain dalam pengujian Hasil sama (RNG tetap)
+  [ ] S01 Sprint penuh 100 -> 0                     4 s ideal, tidak negatif
+  [ ] S02 Berhenti pada 8 lalu tekan sprint         Jalan sampai E>=10
+  [ ] S03 Lanjut sprint di bawah 10                 Tetap sprint sampai nol
+  [ ] S04 Tahan sprint dari E=0                     Restart otomatis di 10
+  [ ] S05 Sprint tanpa arah                         IDLE, regen 15/s
+  [ ] S06 Sprint menabrak tembok/pemain              Konsumsi tetap 25/s
+  [ ] S07 Jalan menabrak penghalang                  Regen WALK, bukan IDLE
+  [ ] S08 Bandingkan arah lurus dan diagonal        Magnitudo kecepatan sama
+  [ ] S09 FPS render 30, 60, 120 dengan input sama   Hasil simulasi sama
+  [ ] S10 E sisa kurang dari biaya satu tick         Tidak ada sprint gratis
+  [ ] S11 Masuk/keluar zona regen berulang            Tidak ada stamina instan
+  [ ] S12 Tim sendiri vs lawan di zona               Bonus hanya tim pemilik
+  [ ] S13 Sprint di zona sendiri                     Konsumsi tetap normal
+  [ ] S14 Stamina mendekati 100                      Clamp 100, tidak lebih
+  [ ] C01 Dua sprint berlawanan                      Tidak saling menembus
+  [ ] C02 Teman saling bertabrakan                   Tidak tembus atau dorong
+  [ ] C03 Menabrak sambil menyamping/menjauh         Arah yang sah tetap jalan
+  [ ] C04 Pemain mengitari benteng                  0 selama kontak tetap sah
+  [ ] C05 Lawan di balik tembok                     Tidak ada kontak palsu
+  [ ] C06 Dua lintasan silang pada waktu berbeda    Tidak ada kontak palsu
+  [ ] C07 Kontak tepi tanpa overlap                 Penangkapan tetap sah
+  [ ] C08 Tubuh penjaga menghalangi benteng         Tidak menang jika tak sentuh
+  [ ] C09 Korban teleport membuka jalan             Gerak baru tick berikutnya
+  [ ] P01 Satu pemain menangkap dua lawan           Dua korban, dua tangkapan
+  [ ] P02 Dua pemain menangkap satu lawan           Satu korban, satu tangkapan
+  [ ] P03 Penangkap juga tertangkap                  Aksi simultan tetap sah
+  [ ] P04 Korban menyentuh benteng lawan             Menang, bukan tertangkap
+  [ ] P05 Teleportasi dari luar atau dalam penjara   Posisi valid, tanpa overlap
+  [ ] P06 Beberapa korban teleport bersamaan        Slot berbeda/valid
+  [ ] P07 Penjara penuh secara ekstrem               Map tetap memiliki slot
+  [ ] P08 Tahanan sprint ke batas                    Seluruh hitbox tetap masuk
+  [ ] P09 Tertangkap sambil sprint E=8               Diam, E tetap; jalan dulu
+  [ ] P10 Tertangkap sambil sprint E=30              Input ulang otomatis aktif
+  [ ] P11 Lintasan teleport melewati benteng/semak   Tidak ada kontak sepanjangnya
+  [ ] R01 Penolong sentuh tahanan dari luar tepi     Bebas tanpa teleportasi
+  [ ] R02 Tahanan saling sentuh tanpa penolong       Tidak bebas
+  [ ] R03 Rantai sederhana dan bercabang             Semua terjangkau bebas
+  [ ] R04 Penjaga memutus satu-satunya jalur          Bagian terblokir tetap T
+  [ ] R05 Jalur alternatif masih terbuka             Bagian terjangkau bebas
+  [ ] R06 Mantan tahanan lawan bernomor T menempel    Tidak memblokir pembebasan
+  [ ] R07 Pembebas ikut tertangkap                    Pembebasan valid tetap sah
+  [ ] R08 Penjaga ikut tertangkap                     Tetap blokir pada tick itu
+  [ ] R09 Kontak penolong bertahan; penjaga pergi     Bebas tanpa sentuhan ulang
+  [ ] R10 Tahanan baru bebas saat sprint              Lanjut sprint tanpa reset
+  [ ] R11 Tahanan/mantan tahanan disentuh berulang    Hanya tangkap ulang sah +1
+  [ ] V01 Hitbox masuk penuh/menonjol semak          Hide/show langsung
+  [ ] V02 Tim sendiri melihat anggota di semak        Selalu terlihat
+  [ ] V03 Lawan kontak semak                         Reveal aktif per tim
+  [ ] V04 Kontak terakhir lepas                      Reveal 2 detik
+  [ ] V05 Kontak ulang sebelum 2 detik                Timer reset setelah lepas
+  [ ] V06 Lawan menyentuh semak lalu tertangkap       Reveal tetap berlangsung
+  [ ] V07 Dua tim pada semak yang sama               Saling terlihat
+  [ ] V08 Semak bertumpuk                            Satu area logis
+  [ ] V09 Sprint/efek visual di semak                Tidak membocorkan posisi
+  [ ] V10 Stamina lawan                              Tidak ditampilkan
+  [ ] E01 Sentuh benteng dari mantan tahanan          Menang
+  [ ] E02 Kedua tim sentuh benteng satu tick          Seri
+  [ ] E03 Kontak penjaga dan benteng satu tick        Menang jika kontak valid
+  [ ] E04 Menyerah tepat 50%                         Pertandingan lanjut
+  [ ] E05 Membatalkan suara sebelum ambang           Suara berkurang
+  [ ] E06 Kedua tim menyerah bersamaan               Seri
+  [ ] E07 Semua tim tertangkap                       Tidak kalah otomatis
+  [ ] E08 Skor akhir setelah tangkap/bebas terakhir   Skor memakai hasil akhir
+  [ ] E09 Sentuh benteng vs waktu/menyerah            Benteng diprioritaskan
+  [ ] E10 Menyerah vs waktu habis                    Menyerah diprioritaskan
+  [ ] E11 Skor sama saat waktu habis                 Seri
+  [ ] E12 Input setelah hasil terminal               Hasil tidak berubah
+
+  [ACUAN] Uji properti berulang: pada urutan aksi acak yang valid, cek
+  invariant bagian 22 setiap tick. Ulangi skenario simultan dengan urutan
+  iterasi berbeda, seed acak yang sama, dan FPS render berbeda. Uji kontak
+  di batas tick, threshold 10, E=0, tepi zona, tepi semak dan penjara.
+
+  Playtest (bukan bug test semata):
+  [ ] 1v1: pengejaran, pertahanan, dan kemungkinan stalemate.
+  [ ] 2v2/3v3: konfigurasi B, penyelamatan, pembagian peran dan jalur alternatif.
+  [ ] 5v5 atau kapasitas target: kepadatan hitbox dan spawn penjara.
+  [ ] Bandingkan strategi menahan sprint dengan menyimpan sprint.
+  [ ] Uji apakah seluruh penjaga nomor 0 bisa menutup benteng permanen.
+  [ ] Uji apakah penjaga dapat mengunci pembebasan tanpa pengorbanan berarti.
+  [ ] Ukur waktu tempuh aktual, waktu sprint, durasi pertandingan, frekuensi
+      tangkapan/pembebasan, skor, persentase kemenangan sentuh benteng.
+  [ ] Periksa keterbacaan UI seluruh map dan rasa sliding collision.
+
+==============================================================================
+24. RISIKO GAMEPLAY DAN BATAS CAKUPAN
+==============================================================================
+24.1 Strategi yang sengaja dibiarkan sah
+  - Menahan tombol sprint sepanjang pertandingan dengan restart otomatis.
+  - Keluar-masuk benteng berulang untuk memperbarui nomor.
+  - Menghalangi teman/lawan secara fisik tanpa dorongan.
+  - Menjaga dan memojokkan tahanan, termasuk menempel untuk memblokir bebas.
+  - Bersembunyi dan diam untuk mengisi stamina.
+  - Menangkap ulang mantan tahanan untuk skor tambahan (farming tangkapan).
+  - Menunda mengakhiri pertandingan walau seluruh lawan tertangkap.
+  - Menjaga benteng dengan beberapa pemain nomor 0; map tidak boleh membuat
+    akses tertutup permanen hanya karena posisi penjaga statis.
+  Jangan menambahkan cooldown, imunitas atau penalti baru untuk mencegah
+  strategi tersebut tanpa keputusan desain baru.
+
+24.2 Risiko yang perlu playtest
+  - Pertahanan terlalu kuat karena gabungan nomor 0, tubuh padat, dan
+    regenerasi benteng. Bonus telah ditetapkan 15%, tetapi ukuran benteng
+    dan jalur serang masih sangat menentukan.
+  - Penjara terlalu kecil atau mudah dikunci sehingga penyelamatan jarang.
+  - Permainan pasif, terutama mode tanpa batas waktu atau 1v1.
+  - Pemain menggunakan sprint otomatis tanpa pengelolaan stamina; keuntungan
+    matematis jangka panjang sudah dibatasi, tetapi rasa permainan perlu uji.
+  - Farming tangkapan mengalihkan fokus dari tujuan sentuh benteng pada mode
+    waktu. Saat ini diperbolehkan; evaluasi data playtest jika merugikan.
+  - Hasil kejadian yang hampir simultan terasa tidak intuitif karena aturan
+    snapshot per tick. Uji resolusi tick tanpa mengubah prioritas diam-diam.
+  - Penghalangan oleh teman sendiri, terutama jalur sempit atau griefing.
+    Ini konsekuensi collision yang disepakati; mitigasi awal lewat desain map.
+
+24.3 Di luar cakupan MVP
+  - Arsitektur online/LAN, client/server, sinkronisasi, latency, rekonsiliasi,
+    lag compensation, prediksi, dan anti-cheat yang terperinci.
+  - Penanganan AFK, disconnect, reconnect, pergantian pemain, atau bot.
+    Acuan awal: jangan mengubah N/T atau ambang menyerah hanya karena putus
+    koneksi; kebijakan operasional ditentukan saat desain multiplayer.
+  - Mode penonton pihak ketiga, turnamen, statistik individu, peringkat,
+    matchmaking, sistem akun dan desain UI final.
+  - Ukuran map, hitbox, benteng, penjara, zona regen, bentuk dan jumlah semak,
+    kecepatan jalan dalam satuan engine, serta durasi pertandingan final.
+  - Dash, skill karakter, item, power-up, kekebalan tambahan, mekanik dorong,
+    dan mekanik lain yang belum disepakati.
+  Dokumen ini tidak mengklaim seluruh bug implementasi telah dihilangkan.
+
+==============================================================================
+25. PERUBAHAN TERHADAP MVP 1.0 DAN CATATAN KEPUTUSAN
+==============================================================================
+25.1 Ringkasan perubahan yang menggantikan aturan lama
+  - Nomor pemain luar kini selalu unik. Aturan nomor sama saat keluar
+    bersamaan (K9 lama) diganti oleh urutan acak jika waktu benar-benar seri.
+  - Aturan lama penangkapan memakai nomor sebelum tick diganti menjadi
+    snapshot setelah seluruh transisi benteng, sebelum hasil tangkapan.
+  - Kembali ke benteng sendiri bersamaan kontak lawan (K8 lama): kini nomor
+    0 berlaku terlebih dahulu jika kontak benteng masih ada pada snapshot;
+    lawan yang memenuhi syarat justru tertangkap.
+  - Hitbox kini juga mengatur collision fisik semua pemain; benteng menjadi
+    objek padat. Sliding tanpa dorongan tetap diperbolehkan.
+  - Sprint, stamina, bonus regen 15%, dan batas mulai 10% ditambahkan dengan
+    aturan yang sama untuk tahanan, mantan tahanan dan pemain bebas.
+  - Penjara memakai containment seluruh hitbox; spawn valid tidak overlap
+    pemain bebas maupun tahanan. Teleportasi memutus sprint tanpa reset E.
+  - Pembebasan rantai menggunakan jalur alternatif dan snapshot tetap;
+    pemblokiran oleh penjaga bukan penangkapan baru.
+  - Semak bertumpuk menjadi satu area logis, tidak bertumpuk dengan zona
+    regen. Reveal tetap sah meskipun pengintai langsung tertangkap.
+  - Prioritas akhir pertandingan: benteng > menyerah > waktu/skor; dua tim
+    menyerah pada tick sama = seri. Suara dapat dibatalkan sebelum ambang.
+  - Tujuan dasar, skor bawaan 2 dan 1, ambang menyerah >50%, mode waktu dan
+    infinity, nomor T, serta aturan tidak kalah otomatis tetap dipertahankan.
+
+25.2 Detail operasional yang dirumuskan untuk menyatukan keputusan
+  Rincian berikut adalah penyelesaian teknis/interpretasi yang tidak
+  menambahkan mekanik baru, tetapi patut diverifikasi saat implementasi:
+  - Input arah yang saling meniadakan dianggap tidak ada arah efektif.
+  - Batas zona regen tepat pada titik tengah dianggap di dalam (acuan).
+  - Durasi stamina dapat dibagi menurut threshold dan lintasan aktual;
+    tick fisika kecil dan tick gameplay dibedakan agar prioritas konsisten.
+  - Snapshot nomor akhir transisi berlaku untuk seluruh kontak tick; graf
+    rantai memakai gabungan kontak aktual pada tick, bukan hanya kontak
+    pada posisi akhir. Ini mengikuti keputusan simultan dan sentuhan singkat.
+  - Alokasi spawn dilakukan tanpa overlap/kontak langsung saat muncul;
+    pemilihan acak diulang pada penangkapan ulang tanpa kewajiban koordinat
+    berbeda jika posisi lama masih valid. Slot map harus terjamin valid.
+  - Penghitungan skor memakai korban unik yang benar-benar jadi tahanan;
+    kemenangan meniadakan tangkapan untuk pemain pemenang yang sama.
+  - Bobot skor nonnegatif, batas waktu simulasi sah, dan suara akhir per tick
+    digunakan sebagai acuan konsistensi. Roster/network dibahas terpisah.
+  - 60 tick/detik, geometri lingkaran, V=4 unit/s, D_map=64 unit, serta
+    contoh ukuran benteng/regen dan lima konfigurasi bukan keputusan ukuran
+    final. Itu semua referensi prototipe, kecuali parameter stamina B yang
+    telah disepakati (150%, 25/s, 3/s, 15/s, bonus 15%, threshold 10%).
+
+25.3 Status akhir dokumen
+  Aturan inti mencakup seluruh keputusan diskusi dan cukup untuk memulai
+  implementasi MVP. Tidak ada penambahan mekanik baru yang diperlukan saat
+  ini. Validasi implementasi, pengukuran dan balancing masih harus dilakukan.
+  Jika hasil playtest memerlukan perubahan pada aturan inti, diskusikan
+  terlebih dahulu lalu revisi versi dokumen agar tim memakai acuan sama.
+
+==============================================================================
+ AKHIR DOKUMEN -- BENTENG KLASIK MVP 1.1
+==============================================================================
