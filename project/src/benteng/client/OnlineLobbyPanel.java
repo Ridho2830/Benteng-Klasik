@@ -46,6 +46,8 @@ public final class OnlineLobbyPanel extends JPanel {
 
     private final JPanel blueSlotsContainer = new JPanel();
     private final JPanel redSlotsContainer = new JPanel();
+    private final JLabel blueHeaderCount = new JLabel("0/5");
+    private final JLabel redHeaderCount = new JLabel("0/5");
     private final JButton joinBlueBtn;
     private final JButton joinRedBtn;
     private final JButton addBlueBotBtn;
@@ -125,13 +127,14 @@ public final class OnlineLobbyPanel extends JPanel {
         ));
 
         applyNickBtn = makeFlatButton("Ganti Nama", new Color(51, 65, 85), Color.WHITE);
-        applyNickBtn.addActionListener(e -> {
+        Runnable renameAction = () -> {
             String nick = nicknameField.getText().trim();
             if (!nick.isEmpty()) {
-                client.setSavedPlayerName(nick);
-                client.reconnectOnlineLobby();
+                client.renameInOnlineLobby(nick);
             }
-        });
+        };
+        applyNickBtn.addActionListener(e -> renameAction.run());
+        nicknameField.addActionListener(e -> renameAction.run());
 
         retryConnectBtn = makeFlatButton("Coba Hubungkan Lagi", new Color(217, 119, 6), Color.WHITE);
         retryConnectBtn.addActionListener(e -> {
@@ -165,7 +168,7 @@ public final class OnlineLobbyPanel extends JPanel {
         joinBlueBtn.addActionListener(e -> client.sendLobbyCommand("TEAM Z"));
         addBlueBotBtn = makeFlatButton("+ Bot Biru", new Color(30, 64, 175), new Color(191, 219, 254));
         addBlueBotBtn.addActionListener(e -> client.addBot(Team.Z));
-        teamsGrid.add(buildTeamCard("TIM BIRU", new Color(30, 58, 138), new Color(147, 197, 253),
+        teamsGrid.add(buildTeamCard("TIM BIRU", blueHeaderCount, new Color(30, 58, 138), new Color(147, 197, 253),
                 blueSlotsContainer, joinBlueBtn, addBlueBotBtn));
 
         // Kartu Tim Merah
@@ -175,7 +178,7 @@ public final class OnlineLobbyPanel extends JPanel {
         joinRedBtn.addActionListener(e -> client.sendLobbyCommand("TEAM X"));
         addRedBotBtn = makeFlatButton("+ Bot Merah", new Color(153, 27, 27), new Color(254, 202, 202));
         addRedBotBtn.addActionListener(e -> client.addBot(Team.X));
-        teamsGrid.add(buildTeamCard("TIM MERAH", new Color(127, 29, 29), new Color(252, 165, 165),
+        teamsGrid.add(buildTeamCard("TIM MERAH", redHeaderCount, new Color(127, 29, 29), new Color(252, 165, 165),
                 redSlotsContainer, joinRedBtn, addRedBotBtn));
 
         // Tampilan ROOM: bar kode room + papan dua tim
@@ -336,7 +339,13 @@ public final class OnlineLobbyPanel extends JPanel {
         startBtn.setPreferredSize(new Dimension(250, 48));
         startBtn.addActionListener(e -> client.sendLobbyCommand("START"));
 
-        autoBotBtn = makeFlatButton("Seimbangkan Bot", new Color(15, 118, 110), Color.WHITE);
+        autoBotBtn = MainMenuPanel.createMenuButton(
+                "SEIMBANGKAN BOT",
+                new Color(15, 118, 110),
+                new Color(20, 148, 138),
+                Color.WHITE
+        );
+        autoBotBtn.setPreferredSize(new Dimension(200, 48));
         autoBotBtn.addActionListener(e -> client.autoBalanceBots());
         rightActions.add(autoBotBtn);
         rightActions.add(readyBtn);
@@ -347,22 +356,28 @@ public final class OnlineLobbyPanel extends JPanel {
         setOnlineState(false, false, "Menghubungkan ke server...");
     }
 
-    private JPanel buildTeamCard(String title, Color headerBg, Color titleColor,
+    private JPanel buildTeamCard(String title, JLabel countLabel, Color headerBg, Color titleColor,
                                  JPanel listContainer, JButton joinBtn, JButton addBotBtn) {
         JPanel card = new JPanel(new BorderLayout(0, 10));
-        card.setBackground(new Color(22, 38, 30));
+        card.setBackground(new Color(18, 32, 25, 238));
         card.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(headerBg.brighter(), 1),
+                BorderFactory.createLineBorder(headerBg.brighter(), 2),
                 BorderFactory.createEmptyBorder(12, 14, 12, 14)
         ));
 
         JPanel hdr = new JPanel(new BorderLayout());
         hdr.setBackground(headerBg);
-        hdr.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        hdr.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(255, 255, 255, 45), 1),
+                BorderFactory.createEmptyBorder(8, 12, 8, 12)
+        ));
         JLabel lbl = new JLabel(title);
         lbl.setFont(new Font("SansSerif", Font.BOLD, 15));
         lbl.setForeground(titleColor);
+        countLabel.setFont(new Font("Monospaced", Font.BOLD, 13));
+        countLabel.setForeground(new Color(254, 243, 199));
         hdr.add(lbl, BorderLayout.WEST);
+        hdr.add(countLabel, BorderLayout.EAST);
         card.add(hdr, BorderLayout.NORTH);
 
         JScrollPane sp = new JScrollPane(listContainer);
@@ -580,12 +595,31 @@ public final class OnlineLobbyPanel extends JPanel {
 
     private JPanel buildMainLobbyView() {
         JPanel view = new JPanel(new java.awt.GridBagLayout());
-        view.setBackground(new Color(22, 38, 30));
-        view.setBorder(BorderFactory.createLineBorder(new Color(55, 84, 68), 1));
+        view.setBackground(new Color(18, 32, 25, 236));
+        view.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(245, 158, 11, 140), 2),
+                BorderFactory.createLineBorder(new Color(55, 84, 68), 1)
+        ));
 
         JPanel box = new JPanel();
         box.setOpaque(false);
         box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
+
+        // Dekorasi ikon pixel-art Tim Biru vs Tim Merah (memakai aset karakter yang sudah ada)
+        JPanel crestRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 16, 0));
+        crestRow.setOpaque(false);
+        BufferedImage zKid = AssetManager.getKidSprite(Team.Z, 1, 0, 0);
+        BufferedImage xKid = AssetManager.getKidSprite(Team.X, 2, 0, 0);
+        if (zKid != null && xKid != null) {
+            crestRow.add(new JLabel(scalePixelIcon(zKid, 44)));
+            JLabel vsLbl = new JLabel("VS");
+            vsLbl.setFont(new Font("Monospaced", Font.BOLD, 20));
+            vsLbl.setForeground(new Color(251, 191, 36));
+            crestRow.add(vsLbl);
+            crestRow.add(new JLabel(scalePixelIcon(xKid, 44)));
+            box.add(crestRow);
+            box.add(Box.createVerticalStrut(10));
+        }
 
         JLabel title = new JLabel("LOBBY UTAMA");
         title.setFont(new Font("SansSerif", Font.BOLD, 26));
@@ -686,9 +720,21 @@ public final class OnlineLobbyPanel extends JPanel {
             }
         }
 
+        blueHeaderCount.setText(blueRows.size() + "/5");
+        redHeaderCount.setText(redRows.size() + "/5");
+
         readyBtn.setText(myReadyState ? "BATAL SIAP" : "SIAP BERMAIN");
         revalidate();
         repaint();
+    }
+
+    private static ImageIcon scalePixelIcon(BufferedImage src, int size) {
+        BufferedImage out = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D ig = out.createGraphics();
+        ig.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+        ig.drawImage(src, 0, 0, size, size, null);
+        ig.dispose();
+        return new ImageIcon(out);
     }
 
     private JPanel createPlayerRowCard(int playerId, String name, Team team,

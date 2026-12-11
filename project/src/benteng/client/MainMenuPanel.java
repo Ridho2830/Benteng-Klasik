@@ -61,10 +61,19 @@ public final class MainMenuPanel extends JPanel {
                 g2.setPaint(gp);
                 g2.fill(new RoundRectangle2D.Float(0, 0, getWidth() - 6, getHeight() - 8, 26, 26));
 
-                // Bingkai emas hangat
-                g2.setColor(new Color(245, 158, 11, 195));
+                // Bingkai emas hangat + aksen sudut gaya pixel
+                g2.setColor(new Color(245, 158, 11, 205));
                 g2.setStroke(new BasicStroke(2.2f));
                 g2.draw(new RoundRectangle2D.Float(1, 1, getWidth() - 8, getHeight() - 10, 26, 26));
+                g2.setColor(new Color(254, 240, 138, 70));
+                g2.setStroke(new BasicStroke(1f));
+                g2.draw(new RoundRectangle2D.Float(6, 6, getWidth() - 18, getHeight() - 20, 20, 20));
+                g2.setColor(new Color(251, 191, 36, 210));
+                int wCard = getWidth() - 6, hCard = getHeight() - 8;
+                g2.fillRect(14, 14, 5, 5);
+                g2.fillRect(wCard - 19, 14, 5, 5);
+                g2.fillRect(14, hCard - 19, 5, 5);
+                g2.fillRect(wCard - 19, hCard - 19, 5, 5);
                 g2.dispose();
             }
         };

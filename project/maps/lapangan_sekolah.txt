@@ -11,9 +11,10 @@ FORTRESS Z 160  450 64 58
 FORTRESS X 1440 450 64 58
 
 # PRISON <tim_pemilik> <x> <y> <lebar_dasar> <tinggi_dasar>
-# Penjara Z menahan pemain Tim X (di luar zona regen Z); Penjara X menahan pemain Tim Z
-PRISON Z 290  90  130 130
-PRISON X 1180 680 130 130
+# Penjara Z menahan pemain Tim X; Penjara X menahan pemain Tim Z.
+# Ditempatkan simetris agar bahkan pada ukuran 5v5 (210x210) tetap bebas dari zona regen, semak, tembok, & tepi arena.
+PRISON Z 210  40  130 130
+PRISON X 1180 650 130 130
 
 # BUSH <x> <y> <lebar> <tinggi>
 # Rumpun semak kiri-tengah (2 persegi bertumpuk -> 1 area logis gabungan!)

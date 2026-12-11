@@ -43,6 +43,9 @@ public final class BotSetupPanel extends JPanel {
     private final JTextField playerNameField = new JTextField("Siswa", 14);
     private final JButton blueTeamBtn;
     private final JButton redTeamBtn;
+    private final JButton backBtn;
+    private final JButton startBtn;
+    private final JLabel loadingLabel = new JLabel(" ", SwingConstants.CENTER);
     private final List<ChoicePill> sizePills = new ArrayList<>();
     private final List<ChoicePill> durationPills = new ArrayList<>();
 
@@ -76,16 +79,25 @@ public final class BotSetupPanel extends JPanel {
                 g2.setPaint(gp);
                 g2.fill(new RoundRectangle2D.Float(0, 0, getWidth() - 6, getHeight() - 8, 24, 24));
 
-                g2.setColor(new Color(245, 158, 11, 185));
+                g2.setColor(new Color(245, 158, 11, 195));
                 g2.setStroke(new BasicStroke(2f));
                 g2.draw(new RoundRectangle2D.Float(1, 1, getWidth() - 8, getHeight() - 10, 24, 24));
+                g2.setColor(new Color(254, 240, 138, 65));
+                g2.setStroke(new BasicStroke(1f));
+                g2.draw(new RoundRectangle2D.Float(6, 6, getWidth() - 18, getHeight() - 20, 18, 18));
+                g2.setColor(new Color(251, 191, 36, 210));
+                int wCard = getWidth() - 6, hCard = getHeight() - 8;
+                g2.fillRect(14, 14, 5, 5);
+                g2.fillRect(wCard - 19, 14, 5, 5);
+                g2.fillRect(14, hCard - 19, 5, 5);
+                g2.fillRect(wCard - 19, hCard - 19, 5, 5);
                 g2.dispose();
             }
         };
         card.setOpaque(false);
         card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-        card.setBorder(BorderFactory.createEmptyBorder(28, 36, 30, 40));
-        card.setPreferredSize(new Dimension(560, 490));
+        card.setBorder(BorderFactory.createEmptyBorder(26, 36, 24, 40));
+        card.setPreferredSize(new Dimension(560, 520));
 
         // Judul
         JLabel title = new JLabel("PLAY VS BOT", SwingConstants.CENTER);
@@ -141,13 +153,14 @@ public final class BotSetupPanel extends JPanel {
         card.add(teamSection);
         card.add(Box.createVerticalStrut(14));
 
-        // Format Jumlah Pemain
+        // Format Jumlah Pemain (1v1 sampai 5v5 lengkap)
         JPanel sizeSection = createFieldSection("JUMLAH ANGGOTA TIM");
-        JPanel sizeGrid = new JPanel(new GridLayout(1, 4, 8, 0));
+        JPanel sizeGrid = new JPanel(new GridLayout(1, 5, 8, 0));
         sizeGrid.setOpaque(false);
         addChoicePill(sizeGrid, sizePills, "1 vs 1", 1, true);
         addChoicePill(sizeGrid, sizePills, "2 vs 2", 2, true);
         addChoicePill(sizeGrid, sizePills, "3 vs 3", 3, true);
+        addChoicePill(sizeGrid, sizePills, "4 vs 4", 4, true);
         addChoicePill(sizeGrid, sizePills, "5 vs 5", 5, true);
         sizeSection.add(sizeGrid, BorderLayout.CENTER);
         card.add(sizeSection);
@@ -169,7 +182,7 @@ public final class BotSetupPanel extends JPanel {
         JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 14, 0));
         actionRow.setOpaque(false);
 
-        JButton backBtn = MainMenuPanel.createMenuButton(
+        backBtn = MainMenuPanel.createMenuButton(
                 "KEMBALI",
                 new Color(51, 65, 85),
                 new Color(71, 85, 105),
@@ -178,7 +191,7 @@ public final class BotSetupPanel extends JPanel {
         backBtn.setPreferredSize(new Dimension(165, 48));
         backBtn.addActionListener(e -> client.showMainMenu());
 
-        JButton startBtn = MainMenuPanel.createMenuButton(
+        startBtn = MainMenuPanel.createMenuButton(
                 "MULAI BERMAIN",
                 new Color(234, 138, 12),
                 new Color(251, 171, 36),
@@ -195,9 +208,24 @@ public final class BotSetupPanel extends JPanel {
         actionRow.add(backBtn);
         actionRow.add(startBtn);
         card.add(actionRow);
+        card.add(Box.createVerticalStrut(10));
+
+        loadingLabel.setFont(new Font("SansSerif", Font.BOLD, 12));
+        loadingLabel.setForeground(new Color(253, 224, 71));
+        loadingLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+        card.add(loadingLabel);
 
         add(card);
         refreshSelections();
+    }
+
+    public void setLoading(boolean loading, String message) {
+        startBtn.setEnabled(!loading);
+        backBtn.setEnabled(!loading);
+        startBtn.setText(loading ? "MENYIAPKAN..." : "MULAI BERMAIN");
+        loadingLabel.setText(loading && message != null ? message : " ");
+        revalidate();
+        repaint();
     }
 
     public void syncPlayerName(String name) {

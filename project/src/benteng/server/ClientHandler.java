@@ -141,6 +141,9 @@ public class ClientHandler extends Thread {
             case Protocol.HELLO:
                 handleHello(parts);
                 break;
+            case Protocol.RENAME:
+                handleRename(parts);
+                break;
             case Protocol.UDPPORT:
                 handleUdpPort(parts);
                 break;
@@ -349,6 +352,26 @@ public class ClientHandler extends Thread {
                     + " " + (isLeader ? "1" : "0") + " " + server.getActualUdpPort() + " " + Protocol.MODE_SINGLE);
             def.broadcastLobbyUpdate();
         }
+    }
+
+    private void handleRename(String[] parts) {
+        if (parts.length < 2) {
+            enqueueSend(Protocol.ERR + " Format_RENAME_<namaBaru>");
+            return;
+        }
+        Room r = room;
+        if (r != null && r.isMatchInProgress()) {
+            enqueueSend(Protocol.ERR + " Tidak_bisa_ganti_nama_saat_pertandingan");
+            return;
+        }
+        String cleanName = sanitizeName(parts[1]);
+        player.name = cleanName;
+        setName("ClientHandler-P" + player.id + "-" + cleanName);
+        if (r != null) {
+            r.broadcastLobbyUpdate();
+        }
+        server.broadcastOnlineList();
+        enqueueSend(Protocol.INFO + " Nama_diubah_menjadi_" + cleanName);
     }
 
     private void handleUdpPort(String[] parts) {

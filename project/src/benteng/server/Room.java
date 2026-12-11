@@ -218,13 +218,21 @@ public class Room {
 
     /** Menambah 1 bot yang dikelola server ke tim Z atau X (maksimal total 10 pemain / 5v5). */
     public String addBot(Team team) {
+        return addBot(team, null);
+    }
+
+    /** Menambah 1 bot dengan nama kustom opsional (dipakai juga oleh mode Play vs Bot). */
+    public String addBot(Team team, String customName) {
         synchronized (roomLock) {
             if (closed) return "Room_sudah_ditutup";
             if (matchInProgress) return "Tidak_bisa_ubah_bot_saat_pertandingan";
             if (members.size() + bots.size() >= MAX_MEMBERS) {
                 return "Room_penuh_(maks_" + MAX_MEMBERS + "_pemain)";
             }
-            String name = "Bot_" + team.name() + (++botSeq);
+            int seq = ++botSeq;
+            String name = (customName != null && !customName.trim().isEmpty())
+                    ? customName.trim()
+                    : ("Bot_" + team.name() + seq);
             Player bot = server.getRegistry().createBotPlayer(name, team);
             bots.add(bot);
             return null;

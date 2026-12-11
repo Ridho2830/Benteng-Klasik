@@ -26,6 +26,7 @@ public class TcpClient {
     private Thread readerThread;
     private volatile boolean connected = false;
     private volatile boolean closing = false;
+    private int connectionGen = 0;
     private final Listener listener;
 
     public TcpClient(Listener listener) {
@@ -38,24 +39,34 @@ public class TcpClient {
 
     public void connect(String host, int port, String playerName) throws IOException {
         disconnect();
-        closing = false;
 
-        socket = new Socket();
-        socket.connect(new InetSocketAddress(host, port), 5000);
-        socket.setTcpNoDelay(true);
-        out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
-        connected = true;
+        Socket newSocket = new Socket();
+        newSocket.connect(new InetSocketAddress(host, port), 5000);
+        newSocket.setTcpNoDelay(true);
+        PrintWriter newOut = new PrintWriter(
+                new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8), true);
 
-        readerThread = new Thread(this::readLoop, "TcpClientReader");
-        readerThread.setDaemon(true);
-        readerThread.start();
+        final int myGen;
+        synchronized (this) {
+            myGen = ++connectionGen;
+            closing = false;
+            socket = newSocket;
+            out = newOut;
+            connected = true;
+            readerThread = new Thread(() -> readLoop(newSocket, myGen), "TcpClientReader-" + myGen);
+            readerThread.setDaemon(true);
+            readerThread.start();
+        }
 
         sendLine(Protocol.HELLO + " " + sanitizeName(playerName));
     }
 
-    private void readLoop() {
-        try (Scanner in = new Scanner(socket.getInputStream(), StandardCharsets.UTF_8.name())) {
-            while (connected && in.hasNextLine()) {
+    private void readLoop(Socket mySocket, int myGen) {
+        try (Scanner in = new Scanner(mySocket.getInputStream(), StandardCharsets.UTF_8.name())) {
+            while (connected && !mySocket.isClosed() && in.hasNextLine()) {
+                synchronized (this) {
+                    if (connectionGen != myGen) return;
+                }
                 String line = in.nextLine().trim();
                 if (line.isEmpty()) continue;
                 if (Protocol.BYE.equalsIgnoreCase(line)) {
@@ -66,13 +77,29 @@ public class TcpClient {
                 }
             }
         } catch (Exception e) {
-            if (!closing && listener != null) {
+            boolean shouldNotify;
+            synchronized (this) {
+                shouldNotify = (connectionGen == myGen) && !closing;
+            }
+            if (shouldNotify && listener != null) {
                 listener.onTcpDisconnected("Koneksi TCP terputus: " + e.getMessage());
             }
         } finally {
-            boolean notify = connected && !closing;
-            connected = false;
-            try { if (socket != null) socket.close(); } catch (IOException ignored) {}
+            boolean notify = false;
+            synchronized (this) {
+                if (connectionGen == myGen) {
+                    notify = connected && !closing;
+                    connected = false;
+                    if (socket == mySocket) {
+                        socket = null;
+                        out = null;
+                    }
+                }
+            }
+            try {
+                mySocket.close();
+            } catch (IOException ignored) {
+            }
             if (notify && listener != null) {
                 listener.onTcpDisconnected("Server menutup koneksi.");
             }
@@ -85,6 +112,7 @@ public class TcpClient {
     }
 
     public synchronized void disconnect() {
+        connectionGen++;
         closing = true;
         if (connected && out != null) {
             try {

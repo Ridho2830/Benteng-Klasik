@@ -974,6 +974,17 @@ public class RuleScenarioTest {
                 float clear = 2.0f * r + 1.0f;
                 for (Team owner : Team.values()) {
                     Rect prison = st.getPrisonOwnedBy(owner);
+                    // Pastikan penjara terskala hingga 5v5 tidak menabrak semak maupun zona regen mana pun
+                    if ("maps/lapangan_sekolah.txt".equals(mapPath)) {
+                        for (MapData.LogicalBush lb : map.logicalBushes) {
+                            for (Rect bp : lb.parts) {
+                                boolean overlap = prison.x < bp.x + bp.w && prison.x + prison.w > bp.x
+                                        && prison.y < bp.y + bp.h && prison.y + prison.h > bp.y;
+                                assertTrue(!overlap, "Penjara " + owner + " (" + perTeam + "v" + perTeam
+                                        + ") tidak boleh bertumpuk dengan semak");
+                            }
+                        }
+                    }
                     List<float[]> slots = GameState.prisonSlotGrid(prison, r, map.walls);
                     assertTrue(slots.size() >= st.totalPlayers, mapPath + " " + perTeam + "v" + perTeam
                             + " slot penjara " + owner + " = " + slots.size() + " < N");
@@ -1254,6 +1265,14 @@ public class RuleScenarioTest {
             p2.lines.clear();
             p2.send("ADDBOT X");
             assertTrue(p2.await("ERR Hanya_ketua_room", 1500) != null, "Non-ketua tidak boleh ADDBOT");
+
+            // Uji RENAME di dalam room tanpa putus koneksi atau keluar room
+            p1.lines.clear();
+            p1.send("RENAME RendiPro");
+            String lobRenamed = p1.await("LOBBY ", 1500);
+            assertTrue(lobRenamed != null && lobRenamed.contains(p1.id + ":RendiPro:Z:"),
+                    "RENAME harus langsung memperbarui nama di dalam room: " + lobRenamed);
+            assertTrue(server.findRoom(code) != null, "RENAME tidak boleh mengeluarkan pemain dari room");
 
             // Ketua klik AUTOBOT -> otomatis tambah 1 bot ke Tim X agar jadi 2v2
             p1.lines.clear();

@@ -86,6 +86,12 @@ public final class GamePanel extends JPanel {
 
     private final JButton surrenderBtn;
     private final JButton leaveBtn;
+    private final JButton closeHintBtn;
+    private final JButton openHintBtn;
+
+    private volatile boolean controlHintVisible = true;
+    private volatile String loadingOverlayMessage = null;
+    private int loadingDotTick = 0;
 
     public GamePanel(GameClient parentClient, InputState inputState, GameConfig config) {
         this.parentClient = parentClient;
@@ -99,12 +105,32 @@ public final class GamePanel extends JPanel {
 
         Font btnFont = new Font("SansSerif", Font.BOLD, 12);
         surrenderBtn = createHudButton("Menyerah", btnFont, new Color(153, 27, 27), Color.WHITE);
+        surrenderBtn.setFocusable(false);
         surrenderBtn.addActionListener(e -> toggleSurrenderVote());
         add(surrenderBtn);
 
         leaveBtn = createHudButton("Keluar", btnFont, new Color(51, 65, 85), Color.WHITE);
+        leaveBtn.setFocusable(false);
         leaveBtn.addActionListener(e -> confirmLeaveMatch());
         add(leaveBtn);
+
+        closeHintBtn = createHudButton("×", new Font("SansSerif", Font.BOLD, 12), new Color(71, 85, 105), Color.WHITE);
+        closeHintBtn.setFocusable(false);
+        closeHintBtn.setBorder(BorderFactory.createLineBorder(new Color(148, 163, 184, 150), 1));
+        closeHintBtn.setToolTipText("Sembunyikan petunjuk kontrol");
+        closeHintBtn.addActionListener(e -> setControlHintVisible(false));
+        add(closeHintBtn);
+
+        openHintBtn = createHudButton("? Kontrol", new Font("SansSerif", Font.BOLD, 11), new Color(30, 41, 59), new Color(253, 224, 71));
+        openHintBtn.setFocusable(false);
+        openHintBtn.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(245, 158, 11, 160), 1),
+                BorderFactory.createEmptyBorder(3, 8, 3, 8)
+        ));
+        openHintBtn.setToolTipText("Tampilkan petunjuk kontrol");
+        openHintBtn.setVisible(false);
+        openHintBtn.addActionListener(e -> setControlHintVisible(true));
+        add(openHintBtn);
 
         addFocusListener(new FocusAdapter() {
             @Override
@@ -142,7 +168,33 @@ public final class GamePanel extends JPanel {
             }
         });
 
-        renderTimer = new Timer(16, e -> repaint());
+        renderTimer = new Timer(16, e -> {
+            loadingDotTick++;
+            repaint();
+        });
+    }
+
+    private void setControlHintVisible(boolean visible) {
+        this.controlHintVisible = visible;
+        closeHintBtn.setVisible(visible);
+        openHintBtn.setVisible(!visible);
+        doLayout();
+        repaint();
+        requestFocusInWindow();
+    }
+
+    public void showLoadingOverlay(String message) {
+        this.loadingOverlayMessage = (message == null || message.isEmpty()) ? "Menyiapkan pertandingan..." : message;
+        this.smoothedPositions.clear();
+        if (!renderTimer.isRunning()) {
+            renderTimer.start();
+        }
+        repaint();
+    }
+
+    public void clearLoadingOverlay() {
+        this.loadingOverlayMessage = null;
+        repaint();
     }
 
     private static JButton createHudButton(String text, Font font, Color bg, Color fg) {
@@ -165,8 +217,17 @@ public final class GamePanel extends JPanel {
     public void doLayout() {
         super.doLayout();
         int w = getWidth();
+        int h = getHeight();
         leaveBtn.setBounds(w - 104, 14, 88, 32);
         surrenderBtn.setBounds(w - 238, 14, 124, 32);
+
+        // Tombol tutup (×) di pojok kanan atas kotak petunjuk kontrol (kanan bawah)
+        int hintW = 248;
+        int hintH = 56;
+        int hx = w - hintW - 14;
+        int hy = h - hintH - 8;
+        closeHintBtn.setBounds(hx + hintW - 22, hy + 4, 18, 18);
+        openHintBtn.setBounds(w - 94, h - 36, 80, 26);
     }
 
     public void startLiveMatch(
@@ -195,6 +256,11 @@ public final class GamePanel extends JPanel {
 
         surrenderBtn.setText("Menyerah");
         surrenderBtn.setBackground(new Color(153, 27, 27));
+        surrenderBtn.setEnabled(true);
+        leaveBtn.setEnabled(true);
+        closeHintBtn.setVisible(controlHintVisible);
+        openHintBtn.setVisible(!controlHintVisible);
+        this.loadingOverlayMessage = null;
 
         this.playerNames.clear();
         if (knownNames != null) {
@@ -203,9 +269,9 @@ public final class GamePanel extends JPanel {
         this.eventFeed.clear();
         this.smoothedPositions.clear();
         this.lastPaintNanos = System.nanoTime();
-        pushFeed("WASD / Panah: Gerak   |   Tahan SHIFT / SPASI: Sprint   |   ENTER: Chat");
 
         inputState.resetAll();
+        doLayout();
         renderTimer.start();
     }
 
@@ -298,7 +364,62 @@ public final class GamePanel extends JPanel {
         }
 
         drawBottomPlayerHudAndToasts(g2, snap);
+
+        // Indikator loading rapi saat menyiapkan pertandingan atau menunggu snapshot UDP pertama
+        String activeLoad = loadingOverlayMessage;
+        if (activeLoad == null && snap == null && map != null) {
+            activeLoad = "Memuat arena & posisi pemain";
+        }
+        if (activeLoad != null) {
+            drawLoadingOverlay(g2, activeLoad);
+        }
+
         g2.dispose();
+    }
+
+    private void drawLoadingOverlay(Graphics2D g2, String message) {
+        int w = getWidth();
+        int h = getHeight();
+        g2.setColor(new Color(8, 15, 12, 175));
+        g2.fillRect(0, HUD_HEIGHT, w, Math.max(0, h - HUD_HEIGHT));
+
+        int cw = 360;
+        int ch = 92;
+        int cx = (w - cw) / 2;
+        int cy = HUD_HEIGHT + (h - HUD_HEIGHT - ch) / 2;
+
+        // Bingkai gaya pixel
+        g2.setColor(new Color(0, 0, 0, 140));
+        g2.fillRoundRect(cx + 4, cy + 5, cw, ch, 14, 14);
+        g2.setColor(new Color(18, 32, 26, 245));
+        g2.fillRoundRect(cx, cy, cw, ch, 14, 14);
+        g2.setColor(new Color(245, 158, 11));
+        g2.setStroke(new BasicStroke(2f));
+        g2.drawRoundRect(cx, cy, cw, ch, 14, 14);
+
+        int dotCount = (loadingDotTick / 15) % 4;
+        String dots = (dotCount == 0) ? "" : (dotCount == 1 ? "." : (dotCount == 2 ? ".." : "..."));
+        String cleanMsg = message.endsWith("...") ? message.substring(0, message.length() - 3) : message;
+
+        g2.setFont(new Font("SansSerif", Font.BOLD, 16));
+        g2.setColor(new Color(254, 243, 199));
+        FontMetrics fm = g2.getFontMetrics();
+        String title = cleanMsg + dots;
+        g2.drawString(title, cx + (cw - fm.stringWidth(title)) / 2, cy + 40);
+
+        // Progress bar animasi halus
+        int barW = cw - 64;
+        int bx = cx + 32;
+        int by = cy + 56;
+        g2.setColor(new Color(10, 18, 22));
+        g2.fillRoundRect(bx, by, barW, 10, 6, 6);
+        int segW = 76;
+        int travel = barW - segW;
+        double phase = (loadingDotTick % 60) / 60.0;
+        double pingPong = phase < 0.5 ? (phase * 2.0) : (2.0 - phase * 2.0);
+        int segX = bx + (int) Math.round(travel * pingPong);
+        g2.setColor(new Color(250, 204, 21));
+        g2.fillRoundRect(segX, by, segW, 10, 6, 6);
     }
 
     private void renderFullArena(Graphics2D g2, MapData map, Snapshot snap) {
@@ -565,11 +686,11 @@ public final class GamePanel extends JPanel {
         }
 
         int num = pv.number & 0xFF;
-        String numLabel = (st == Status.TAHANAN) ? (num + "P")
-                : (st == Status.MANTAN ? (num + "M") : String.valueOf(num));
+        // Tahanan menampilkan akhiran 'P' (mis. 7P); mantan tahanan yang sudah bebas tampil angka biasa (mis. 7)
+        String numLabel = (st == Status.TAHANAN) ? (num + "P") : String.valueOf(num);
 
         Color badgeBg = (num == 0) ? new Color(217, 119, 6)
-                : ((st == Status.TAHANAN || st == Status.MANTAN) ? new Color(71, 85, 105)
+                : (st == Status.TAHANAN ? new Color(71, 85, 105)
                         : (team == Team.Z ? new Color(29, 78, 216) : new Color(185, 28, 28)));
 
         int bx = Math.round(drawX) - 15;
@@ -727,17 +848,43 @@ public final class GamePanel extends JPanel {
             }
         }
 
-        // Toast Kejadian Pertandingan di Kiri Bawah
+        // Toast Kejadian Pertandingan / Komentar di Kiri Bawah (terpisah dari petunjuk kontrol)
         if (!eventFeed.isEmpty()) {
-            int fx = 16;
-            int fy = h - 14 - eventFeed.size() * 18;
-            g2.setColor(new Color(15, 23, 30, 175));
-            g2.fillRoundRect(fx - 6, fy - 14, 370, eventFeed.size() * 18 + 8, 10, 10);
+            int fx = 14;
+            int feedH = eventFeed.size() * 17 + 12;
+            int fy = h - feedH - 8;
+            g2.setColor(new Color(14, 22, 26, 205));
+            g2.fillRoundRect(fx, fy, 330, feedH, 10, 10);
+            g2.setColor(new Color(71, 85, 105, 150));
+            g2.setStroke(new BasicStroke(1.2f));
+            g2.drawRoundRect(fx, fy, 330, feedH, 10, 10);
+            g2.setFont(new Font("SansSerif", Font.PLAIN, 11));
+            for (int i = 0; i < eventFeed.size(); i++) {
+                g2.setColor(i == eventFeed.size() - 1 ? new Color(254, 243, 199) : new Color(203, 213, 225));
+                g2.drawString(eventFeed.get(i), fx + 10, fy + 17 + i * 17);
+            }
+        }
+
+        // Kotak Petunjuk Kontrol permanen di Kanan Bawah (bisa ditutup lewat tombol ×)
+        if (controlHintVisible) {
+            int hintW = 248;
+            int hintH = 56;
+            int hx = w - hintW - 14;
+            int hy = h - hintH - 8;
+            g2.setColor(new Color(16, 26, 22, 228));
+            g2.fillRoundRect(hx, hy, hintW, hintH, 10, 10);
+            g2.setColor(new Color(245, 158, 11, 155));
+            g2.setStroke(new BasicStroke(1.3f));
+            g2.drawRoundRect(hx, hy, hintW, hintH, 10, 10);
+
+            g2.setFont(new Font("SansSerif", Font.BOLD, 10));
+            g2.setColor(new Color(251, 191, 36));
+            g2.drawString("PETUNJUK KONTROL", hx + 10, hy + 15);
+
             g2.setFont(new Font("SansSerif", Font.PLAIN, 11));
             g2.setColor(new Color(226, 232, 240));
-            for (int i = 0; i < eventFeed.size(); i++) {
-                g2.drawString(eventFeed.get(i), fx, fy + i * 18);
-            }
+            g2.drawString("WASD / Panah: Gerak   •   ENTER: Chat", hx + 10, hy + 32);
+            g2.drawString("Tahan SHIFT / SPASI: Sprint", hx + 10, hy + 47);
         }
     }
 }

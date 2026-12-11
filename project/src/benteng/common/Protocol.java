@@ -8,6 +8,7 @@ public final class Protocol {
 
     // Klien -> Server
     public static final String HELLO = "HELLO";
+    public static final String RENAME = "RENAME";               // RENAME <namaBaru> tanpa putus koneksi
     public static final String UDPPORT = "UDPPORT";
     public static final String TEAM = "TEAM";
     public static final String READY = "READY";

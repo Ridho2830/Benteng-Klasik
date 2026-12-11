@@ -6,19 +6,24 @@ Implementasi prototipe multiplayer LAN **Benteng Klasik** berbasis Java murni (J
 
 ## Cara Kompilasi & Menjalankan (dari folder `project/`)
 
-### 1. Kompilasi Semua Kelas
+### 1. Kompilasi Bersih Semua Kelas (Disarankan hapus `bin/` lama dulu saat habis update)
 ```powershell
+Remove-Item -Recurse -Force bin -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path bin | Out-Null
 $files = Get-ChildItem -Path "src" -Recurse -Filter "*.java" | ForEach-Object { $_.FullName }
 javac -encoding UTF-8 -Xlint:all -d "bin" $files
 ```
 
 **Linux / macOS (bash) atau Git Bash:**
 ```bash
+rm -rf bin && mkdir -p bin
 javac -encoding UTF-8 -Xlint:all -d bin $(find src -name "*.java")
 ```
 
 **Windows CMD:**
 ```bat
+if exist bin rmdir /s /q bin
+mkdir bin
 dir /s /b src\*.java > sources.txt
 javac -encoding UTF-8 -Xlint:all -d bin @sources.txt
 ```
@@ -82,8 +87,8 @@ Game ini butuh TCP (lobby/event) **dan** UDP (gerak/snapshot). ngrok tidak mendu
 - Input UDP dikirim segera (*event-driven*) begitu tombol gerak/sprint berubah + heartbeat 60 Hz.
 - Snapshot UDP 60 Hz dengan penghalusan posisi render di `GamePanel` (tetap *snap* instan saat teleport penjara/muncul dari semak).
 
-**Protokol tambahan mode room & bot (Modul 5):**
-`ROOMCREATE`, `ROOMJOIN <kode>`, `ROOMLEAVE`, `INVITE <id>`, `INVITEDECLINE <id>`, `ONLINE`,
+**Protokol tambahan mode room, bot, & ganti nama (Modul 5):**
+`RENAME <namaBaru>`, `ROOMCREATE`, `ROOMJOIN <kode>`, `ROOMLEAVE`, `INVITE <id>`, `INVITEDECLINE <id>`, `ONLINE`,
 `ADDBOT <Z|X>`, `REMOVEBOT <idBot>`, `AUTOBOT` (klien → server) dan `ROOM <kode|->`,
 `ONLINE id:nama:L|R|M;...`, `INVITEFROM <id> <nama> <kode>`, `INFO <pesan>` (server → klien).
 `WELCOME` mendapat field ke-6: `R` (mode room) atau `S` (single); role `LOBBY` mendukung `H` (ketua), `P` (pemain), `B` (bot).
