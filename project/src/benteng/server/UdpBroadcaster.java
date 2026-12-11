@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -17,15 +16,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class UdpBroadcaster {
     private final DatagramSocket socket;
-    private final ClientRegistry registry;
     private final AtomicInteger snapSeqGenerator = new AtomicInteger(0);
 
     // Opsi simulasi kehilangan paket untuk pengujian ketahanan UDP (Bagian 11.7)
     private volatile double simulatedDropProbability = 0.0;
 
-    public UdpBroadcaster(DatagramSocket socket, ClientRegistry registry) {
+    public UdpBroadcaster(DatagramSocket socket) {
         this.socket = socket;
-        this.registry = registry;
     }
 
     public void setSimulatedDropProbability(double prob) {
@@ -50,8 +47,8 @@ public class UdpBroadcaster {
             byte[] bytesZ = PacketCodec.encodeSnapshot(snapZ);
             byte[] bytesX = PacketCodec.encodeSnapshot(snapX);
 
-            List<Player> recipients = registry.snapshotLobbyPlayers();
-            for (Player p : recipients) {
+            // Penerima = pemain pertandingan room ini saja (room lain tidak menerima snapshot ini)
+            for (Player p : state.players) {
                 InetSocketAddress addr = p.udpAddr;
                 if (addr == null || !p.connected) continue;
                 if (simulatedDropProbability > 0.0 && Math.random() < simulatedDropProbability) {

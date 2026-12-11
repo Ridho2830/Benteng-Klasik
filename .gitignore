@@ -1,0 +1,15 @@
+# Hasil kompilasi Java (generate ulang dengan javac)
+project/bin/
+*.class
+
+# Output runtime (dibuat otomatis oleh MatchLogger, ReplayWriter, ResultStore, MapDownloader)
+project/logs/
+project/replays/
+project/results/
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+sources.txt

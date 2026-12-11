@@ -8,8 +8,16 @@ package benteng.client;
 public class InputState {
     private volatile boolean up, down, left, right;
     private volatile boolean shiftSprint, spaceSprint;
+    private volatile Runnable onChangeListener;
+
+    public void setOnChangeListener(Runnable listener) {
+        this.onChangeListener = listener;
+    }
 
     public void setKey(int keyCode, boolean pressed) {
+        byte prevX = getDirX();
+        byte prevY = getDirY();
+        boolean prevSprint = isSprintHeld();
         switch (keyCode) {
             case java.awt.event.KeyEvent.VK_W:
             case java.awt.event.KeyEvent.VK_UP:
@@ -34,13 +42,29 @@ public class InputState {
                 spaceSprint = pressed;
                 break;
             default:
-                break;
+                return;
+        }
+        if (prevX != getDirX() || prevY != getDirY() || prevSprint != isSprintHeld()) {
+            notifyChanged();
         }
     }
 
     public void resetAll() {
+        byte prevX = getDirX();
+        byte prevY = getDirY();
+        boolean prevSprint = isSprintHeld();
         up = down = left = right = false;
         shiftSprint = spaceSprint = false;
+        if (prevX != 0 || prevY != 0 || prevSprint) {
+            notifyChanged();
+        }
+    }
+
+    private void notifyChanged() {
+        Runnable l = onChangeListener;
+        if (l != null) {
+            l.run();
+        }
     }
 
     public byte getDirX() {

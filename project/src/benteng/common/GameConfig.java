@@ -5,8 +5,8 @@ package benteng.common;
  */
 public class GameConfig {
     public int tickRate = 60;
-    public int snapshotRate = 30;
-    public int inputRate = 30;
+    public int snapshotRate = 60;
+    public int inputRate = 60;
 
     public float playerRadius = 14.0f;
     public float playerSpeed = 160.0f;
@@ -28,6 +28,16 @@ public class GameConfig {
     public int tcpPort = 5000;
     public int udpPort = 5001;
     public long udpTimeoutMs = 3000L;
+
+    // Alamat UDP publik (mis. tunnel playit.gg). Port publik tunnel UDP biasanya beda dari
+    // port lokal server, jadi klien perlu tahu ke mana mengirim paket. Kosong/0 = pakai
+    // server.host dan port UDP yang dikirim server lewat WELCOME (perilaku LAN lama).
+    public String udpPublicHost = "";
+    public int udpPublicPort = 0;
+
+    // Mode server multi-room (lobby utama + room + undangan). Hanya diaktifkan lewat argumen
+    // --rooms pada GameServer.main, sehingga server lokal Play vs Bot & LAN lama tidak berubah.
+    public boolean roomsMode = false;
 
     // Map, Mode Waktu, & Bobot Skor (Bagian 16.3)
     public String defaultMapPath = "maps/lapangan_sekolah.txt";

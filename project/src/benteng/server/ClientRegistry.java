@@ -2,54 +2,51 @@ package benteng.server;
 
 import benteng.common.Player;
 import benteng.common.Team;
-import java.net.InetSocketAddress;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Modul 4 (Sinkronisasi): Mengelola daftar klien aktif dengan aturan urutan kunci tetap
- * untuk mencegah deadlock (Bagian 9.4 Rancangan Teknis):
- *   1) lobbyLock  ->  2) registryLock  ->  3) inputLock
+ * Modul 4 (Sinkronisasi): daftar SEMUA klien yang terhubung ke server, baik yang masih
+ * di lobby utama maupun yang sudah masuk room.
+ *
+ * Urutan kunci tetap untuk mencegah deadlock (Bagian 9.4 Rancangan Teknis, diperluas):
+ *   GameServer.roomsLock -> Room.roomLock -> registryLock -> InputQueue.inputLock
  *
  * Operasi pengiriman jaringan TIDAK pernah dilakukan di dalam blok synchronized:
  * daftar handler disalin terlebih dahulu, kunci dilepas, lalu pesan dikirim.
  */
 public class ClientRegistry {
-    private final Object lobbyLock = new Object();
     private final Object registryLock = new Object();
     private final SecureRandom tokenRng = new SecureRandom();
 
     private final List<ClientHandler> handlers = new ArrayList<>();
     private int nextPlayerId = 1;
 
-    public Object getLobbyLock() {
-        return lobbyLock;
-    }
-
     public Object getRegistryLock() {
         return registryLock;
     }
 
+    /** Mendaftarkan pemain baru. Tim final ditentukan Room saat pemain masuk room. */
     public Player registerNewPlayer(ClientHandler handler, String playerName) {
-        synchronized (lobbyLock) {
-            synchronized (registryLock) {
-                int id = nextPlayerId++;
-                // Seimbangkan tim awal secara otomatis
-                int countZ = 0, countX = 0;
-                for (ClientHandler h : handlers) {
-                    Player p = h.getPlayer();
-                    if (p != null) {
-                        if (p.team == Team.Z) countZ++;
-                        else countX++;
-                    }
-                }
-                Team initialTeam = (countZ <= countX) ? Team.Z : Team.X;
-                Player p = new Player(id, playerName, initialTeam);
-                p.udpToken = generateUniqueTokenLocked();
-                handlers.add(handler);
-                return p;
-            }
+        synchronized (registryLock) {
+            int id = nextPlayerId++;
+            Player p = new Player(id, playerName, Team.Z);
+            p.udpToken = generateUniqueTokenLocked();
+            handlers.add(handler);
+            return p;
+        }
+    }
+
+    /** Membuat entitas pemain Bot yang dikelola server di dalam suatu Room (tanpa socket). */
+    public Player createBotPlayer(String botName, Team team) {
+        synchronized (registryLock) {
+            int id = nextPlayerId++;
+            Player p = new Player(id, botName, team);
+            p.isBot = true;
+            p.ready = true;
+            p.connected = true;
+            return p;
         }
     }
 
@@ -69,55 +66,39 @@ public class ClientRegistry {
         }
     }
 
-    public void removeHandler(ClientHandler handler, boolean matchInProgress) {
-        synchronized (lobbyLock) {
-            synchronized (registryLock) {
-                handlers.remove(handler);
-                Player p = handler.getPlayer();
-                if (p != null && matchInProgress) {
-                    // Saat pertandingan berlangsung, pemain tetap di GameState (arah 0, tidak mengubah N/T)
-                    p.connected = false;
-                    p.dirX = 0;
-                    p.dirY = 0;
-                    p.sprintHeld = false;
-                }
-            }
-        }
-    }
-
-    public boolean isHost(ClientHandler handler) {
+    public void removeHandler(ClientHandler handler) {
         synchronized (registryLock) {
-            for (ClientHandler h : handlers) {
-                if (h.getPlayer() != null) {
-                    return h == handler;
-                }
-            }
-            return false;
+            handlers.remove(handler);
         }
     }
 
-    public Player findPlayerByToken(int token) {
+    public ClientHandler findHandlerByToken(int token) {
         synchronized (registryLock) {
             for (ClientHandler h : handlers) {
                 Player p = h.getPlayer();
                 if (p != null && p.udpToken == token) {
-                    return p;
+                    return h;
                 }
             }
             return null;
         }
     }
 
-    public void updateUdpAddress(int token, InetSocketAddress addr) {
+    public ClientHandler findHandlerById(int playerId) {
         synchronized (registryLock) {
             for (ClientHandler h : handlers) {
                 Player p = h.getPlayer();
-                if (p != null && p.udpToken == token) {
-                    p.udpAddr = addr;
-                    return;
+                if (p != null && p.id == playerId) {
+                    return h;
                 }
             }
+            return null;
         }
+    }
+
+    public Player findPlayerByToken(int token) {
+        ClientHandler h = findHandlerByToken(token);
+        return h == null ? null : h.getPlayer();
     }
 
     public List<ClientHandler> snapshotHandlers() {
@@ -126,6 +107,7 @@ public class ClientRegistry {
         }
     }
 
+    /** Semua pemain yang terdaftar (dipakai Play vs Bot untuk mengecek kesiapan bot). */
     public List<Player> snapshotLobbyPlayers() {
         synchronized (registryLock) {
             List<Player> list = new ArrayList<>();
@@ -138,32 +120,37 @@ public class ClientRegistry {
         }
     }
 
-    public String buildLobbyStatusLine() {
-        List<ClientHandler> copy;
-        synchronized (registryLock) {
-            copy = new ArrayList<>(handlers);
-        }
-        StringBuilder sb = new StringBuilder("LOBBY ");
+    /**
+     * Daftar pemain online untuk lobby utama: ONLINE id:nama:status;...
+     * Status L = di lobby utama (bisa diundang), R = di room menunggu, M = sedang bertanding.
+     */
+    public String buildOnlineLine() {
+        StringBuilder sb = new StringBuilder("ONLINE ");
         boolean first = true;
-        for (int i = 0; i < copy.size(); i++) {
-            Player p = copy.get(i).getPlayer();
+        for (ClientHandler h : snapshotHandlers()) {
+            Player p = h.getPlayer();
             if (p == null) continue;
+            Room r = h.getRoom();
+            char status = (r == null) ? 'L' : (r.isMatchInProgress() ? 'M' : 'R');
             if (!first) sb.append(';');
             first = false;
-            boolean hostFlag = (i == 0);
-            sb.append(p.id).append(':')
-              .append(p.name).append(':')
-              .append(p.team.name()).append(':')
-              .append(p.ready ? '1' : '0').append(':')
-              .append(hostFlag ? 'H' : 'P');
+            sb.append(p.id).append(':').append(p.name).append(':').append(status);
         }
         return sb.toString();
     }
 
     public void broadcastTcp(String line) {
-        List<ClientHandler> copy = snapshotHandlers();
-        for (ClientHandler h : copy) {
+        for (ClientHandler h : snapshotHandlers()) {
             h.enqueueSend(line);
+        }
+    }
+
+    /** Kirim hanya ke pemain yang masih di lobby utama (belum masuk room). */
+    public void broadcastTcpToMainLobby(String line) {
+        for (ClientHandler h : snapshotHandlers()) {
+            if (h.getPlayer() != null && h.getRoom() == null) {
+                h.enqueueSend(line);
+            }
         }
     }
 }

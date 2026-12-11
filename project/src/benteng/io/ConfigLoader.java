@@ -49,6 +49,8 @@ public final class ConfigLoader {
         cfg.tcpPort = getInt(props, "tcp.port", cfg.tcpPort);
         cfg.udpPort = getInt(props, "udp.port", cfg.udpPort);
         cfg.udpTimeoutMs = getLong(props, "udp.timeout.ms", cfg.udpTimeoutMs);
+        cfg.udpPublicHost = props.getProperty("udp.public.host", cfg.udpPublicHost).trim();
+        cfg.udpPublicPort = getInt(props, "udp.public.port", cfg.udpPublicPort);
 
         cfg.defaultMapPath = props.getProperty("map.default", cfg.defaultMapPath).trim();
         cfg.mapWidth = getInt(props, "map.width", cfg.mapWidth);

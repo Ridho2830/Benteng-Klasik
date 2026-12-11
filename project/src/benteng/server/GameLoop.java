@@ -14,10 +14,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Modul 3 (Thread - implements Runnable dengan jadwal absolut System.nanoTime()):
- * Satu-satunya thread yang memodifikasi GameState selama pertandingan berjalan (Prinsip D4).
+ * Satu-satunya thread yang memodifikasi GameState room-nya selama pertandingan berjalan (Prinsip D4).
+ * Setiap Room menjalankan GameLoop sendiri, sehingga beberapa pertandingan bisa paralel.
  */
 public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
-    private final GameServer server;
+    private final Room room;
     private final GameState state;
     private final RuleEngine engine;
     private final UdpBroadcaster broadcaster;
@@ -28,9 +29,10 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
     private volatile boolean loopRunning = true;
     private MatchLogger matchLogger;
     private ReplayWriter replayWriter;
+    private final ServerBotAI botAI;
 
     public GameLoop(
-            GameServer server,
+            Room room,
             GameState state,
             RuleEngine engine,
             UdpBroadcaster broadcaster,
@@ -38,7 +40,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
             AtomicInteger latestScoreZ,
             AtomicInteger latestScoreX
     ) {
-        this.server = server;
+        this.room = room;
         this.state = state;
         this.engine = engine;
         this.broadcaster = broadcaster;
@@ -47,6 +49,8 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
         this.latestScoreX = latestScoreX;
         this.engine.setListener(this);
         this.engine.setEnforceUdpTimeout(true);
+        ServerBotAI candidateAI = new ServerBotAI(state);
+        this.botAI = candidateAI.hasBots() ? candidateAI : null;
     }
 
     public void stopLoop() {
@@ -67,7 +71,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
                             + " T=" + state.numberT,
                     true);
         } catch (IOException e) {
-            server.logServer("Peringatan: gagal membuat MatchLogger: " + e.getMessage());
+            room.log("Peringatan: gagal membuat MatchLogger: " + e.getMessage());
         }
 
         try {
@@ -75,7 +79,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
                     state.map, state.config.snapshotRate, state.maxTeamSize, state.players
             );
         } catch (IOException e) {
-            server.logServer("Peringatan: gagal membuat ReplayWriter: " + e.getMessage());
+            room.log("Peringatan: gagal membuat ReplayWriter: " + e.getMessage());
         }
 
         final int tickRate = Math.max(10, state.config.tickRate);
@@ -88,8 +92,11 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
         sendAndRecordSnapshot(0);
 
         try {
-            while (loopRunning && server.isRunning() && !state.ended) {
+            while (loopRunning && room.isRunning() && !state.ended) {
                 long currentTick = tickCounter.get();
+                if (botAI != null) {
+                    botAI.update(currentTick, room.getInputQueue());
+                }
                 engine.tick(currentTick);
                 long afterTick = tickCounter.incrementAndGet();
 
@@ -119,7 +126,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
             }
         } finally {
             closeOutputs();
-            server.onMatchLoopFinished();
+            room.onMatchLoopFinished();
         }
     }
 
@@ -166,7 +173,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
                             + ") victimNumber=" + victimPrevNumber,
                     true);
         }
-        server.getRegistry().broadcastTcp(
+        room.broadcastTcp(
                 Protocol.EVENT + " " + Protocol.EVT_CAPTURE + " "
                         + captorId + " " + victim.id + " " + tick
         );
@@ -188,14 +195,14 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
             matchLogger.logEvent(tick, "FREE",
                     names + " chain=" + freedPlayers.size(), true);
         }
-        server.getRegistry().broadcastTcp(
+        room.broadcastTcp(
                 Protocol.EVENT + " " + Protocol.EVT_FREE + " " + ids + " " + tick
         );
     }
 
     @Override
     public void onSurrenderVoteChanged(long tick, Team team, int currentVotes, int neededVotes) {
-        server.getRegistry().broadcastTcp(
+        room.broadcastTcp(
                 Protocol.EVENT + " " + Protocol.EVT_SURRENDERVOTE + " "
                         + team.name() + " " + currentVotes + " " + neededVotes
         );
@@ -227,10 +234,10 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
                     durationSec
             );
         } catch (IOException e) {
-            server.logServer("Gagal menyimpan results.csv: " + e.getMessage());
+            room.log("Gagal menyimpan results.csv: " + e.getMessage());
         }
 
-        server.getRegistry().broadcastTcp(
+        room.broadcastTcp(
                 Protocol.END + " " + result + " " + reason + " " + scoreZ + " " + scoreX
         );
     }

@@ -17,6 +17,19 @@ public final class Protocol {
     public static final String CHAT = "CHAT";
     public static final String BYE = "BYE";
 
+    // Klien -> Server (mode multi-room / --rooms)
+    public static final String ROOMCREATE = "ROOMCREATE";       // buat room baru, jadi ketua
+    public static final String ROOMJOIN = "ROOMJOIN";           // ROOMJOIN <kode>
+    public static final String ROOMLEAVE = "ROOMLEAVE";         // kembali ke lobby utama
+    public static final String INVITE = "INVITE";               // INVITE <idPemain>
+    public static final String INVITEDECLINE = "INVITEDECLINE"; // INVITEDECLINE <idPengundang>
+    public static final String ONLINE = "ONLINE";               // minta daftar pemain online
+
+    // Klien -> Server (manajemen bot di dalam room, khusus ketua room)
+    public static final String ADDBOT = "ADDBOT";               // ADDBOT <Z|X>
+    public static final String REMOVEBOT = "REMOVEBOT";         // REMOVEBOT <idBot>
+    public static final String AUTOBOT = "AUTOBOT";             // tambah bot otomatis agar tim seimbang
+
     // Server -> Klien
     public static final String WELCOME = "WELCOME";
     public static final String OK = "OK";
@@ -29,6 +42,14 @@ public final class Protocol {
     public static final String EVENT = "EVENT";
     public static final String CHATFROM = "CHATFROM";
     public static final String END = "END";
+    public static final String INFO = "INFO";             // pemberitahuan non-error
+    public static final String ROOM = "ROOM";             // ROOM <kode|-> : masuk room / kembali ke lobby utama
+    public static final String INVITEFROM = "INVITEFROM"; // INVITEFROM <idPengundang> <nama> <kode>
+    // Balasan ONLINE: ONLINE id:nama:status;...  status L=lobby utama, R=di room, M=sedang main
+
+    // Field ke-6 WELCOME: mode server
+    public static final String MODE_ROOMS = "R";
+    public static final String MODE_SINGLE = "S";
 
     // Sub-tipe EVENT & END
     public static final String EVT_CAPTURE = "CAPTURE";

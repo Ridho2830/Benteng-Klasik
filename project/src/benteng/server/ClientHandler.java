@@ -28,6 +28,7 @@ public class ClientHandler extends Thread {
 
     private volatile boolean active = true;
     private volatile Player player;
+    private volatile Room room; // null = masih di lobby utama (mode ROOMS)
     private Thread writerThread;
 
     public ClientHandler(Socket socket, GameServer server, int seq) {
@@ -38,6 +39,14 @@ public class ClientHandler extends Thread {
 
     public Player getPlayer() {
         return player;
+    }
+
+    public Room getRoom() {
+        return room;
+    }
+
+    void setRoom(Room room) {
+        this.room = room;
     }
 
     public void enqueueSend(String line) {
@@ -129,116 +138,342 @@ public class ClientHandler extends Thread {
         }
 
         switch (cmd) {
-            case Protocol.HELLO: {
-                if (player != null) {
-                    enqueueSend(Protocol.ERR + " Sudah_terdaftar");
-                    return;
-                }
-                if (server.isMatchInProgress()) {
-                    enqueueSend(Protocol.ERR + " Pertandingan_sedang_berlangsung");
-                    return;
-                }
-                if (parts.length < 2) {
-                    enqueueSend(Protocol.ERR + " Format_HELLO_<nama>");
-                    return;
-                }
-                String cleanName = sanitizeName(parts[1]);
-                player = server.getRegistry().registerNewPlayer(this, cleanName);
-                setName("ClientHandler-P" + player.id + "-" + cleanName);
-                boolean isHost = server.getRegistry().isHost(this);
-                enqueueSend(Protocol.WELCOME + " " + player.id + " " + player.udpToken
-                        + " " + (isHost ? "1" : "0") + " " + server.getActualUdpPort());
-                server.broadcastLobbyUpdate();
+            case Protocol.HELLO:
+                handleHello(parts);
                 break;
-            }
-            case Protocol.UDPPORT: {
-                if (parts.length < 2) {
-                    enqueueSend(Protocol.ERR + " Format_UDPPORT_<port>");
-                    return;
-                }
-                try {
-                    int port = Integer.parseInt(parts[1]);
-                    if (port <= 0 || port > 65535) throw new NumberFormatException();
-                    player.udpAddr = new InetSocketAddress(socket.getInetAddress(), port);
-                    enqueueSend(Protocol.OK);
-                } catch (NumberFormatException ex) {
-                    enqueueSend(Protocol.ERR + " Port_UDP_tidak_valid");
-                }
+            case Protocol.UDPPORT:
+                handleUdpPort(parts);
                 break;
-            }
+            case Protocol.ONLINE:
+                server.sendOnlineList(this);
+                break;
+
+            // ---------------- Perintah room (mode --rooms) ----------------
+            case Protocol.ROOMCREATE:
+                handleRoomCreate();
+                break;
+            case Protocol.ROOMJOIN:
+                handleRoomJoin(parts);
+                break;
+            case Protocol.ROOMLEAVE:
+                handleRoomLeave();
+                break;
+            case Protocol.INVITE:
+                handleInvite(parts);
+                break;
+            case Protocol.INVITEDECLINE:
+                handleInviteDecline(parts);
+                break;
+
+            // ---------------- Perintah di dalam room ----------------
             case Protocol.TEAM: {
-                if (server.isMatchInProgress()) {
-                    enqueueSend(Protocol.ERR + " Tidak_bisa_pindah_tim_saat_pertandingan");
-                    return;
-                }
+                Room r = requireRoom();
+                if (r == null) return;
                 if (parts.length < 2) {
                     enqueueSend(Protocol.ERR + " Format_TEAM_<Z|X>");
                     return;
                 }
+                Team t;
                 try {
-                    Team t = Team.valueOf(parts[1].toUpperCase());
-                    synchronized (server.getRegistry().getLobbyLock()) {
-                        player.team = t;
-                        player.ready = false;
-                    }
-                    server.broadcastLobbyUpdate();
+                    t = Team.valueOf(parts[1].toUpperCase());
                 } catch (IllegalArgumentException ex) {
                     enqueueSend(Protocol.ERR + " Tim_harus_Z_atau_X");
+                    return;
                 }
+                String err = r.setTeam(this, t);
+                if (err != null) {
+                    enqueueSend(Protocol.ERR + " " + err);
+                    return;
+                }
+                r.broadcastLobbyUpdate();
                 break;
             }
             case Protocol.READY: {
-                if (server.isMatchInProgress()) {
-                    enqueueSend(Protocol.ERR + " Pertandingan_sudah_dimulai");
+                Room r = requireRoom();
+                if (r == null) return;
+                Boolean value = null;
+                if (parts.length >= 2) {
+                    value = "1".equals(parts[1]) || "TRUE".equalsIgnoreCase(parts[1]);
+                }
+                String err = r.setReady(this, value);
+                if (err != null) {
+                    enqueueSend(Protocol.ERR + " " + err);
                     return;
                 }
-                synchronized (server.getRegistry().getLobbyLock()) {
-                    if (parts.length >= 2) {
-                        player.ready = "1".equals(parts[1]) || "TRUE".equalsIgnoreCase(parts[1]);
-                    } else {
-                        player.ready = !player.ready;
-                    }
-                }
-                server.broadcastLobbyUpdate();
+                r.broadcastLobbyUpdate();
                 break;
             }
             case Protocol.START: {
-                if (!server.getRegistry().isHost(this)) {
-                    enqueueSend(Protocol.ERR + " Hanya_host_yang_boleh_START");
+                Room r = requireRoom();
+                if (r == null) return;
+                if (!r.isLeader(this)) {
+                    enqueueSend(Protocol.ERR + " Hanya_ketua_room_yang_boleh_START");
                     return;
                 }
-                String err = server.tryStartMatchFromLobby();
+                String err = r.tryStartMatch();
                 if (err != null) {
                     enqueueSend(Protocol.ERR + " " + err);
                 }
                 break;
             }
-            case Protocol.SURRENDER: {
-                if (!server.isMatchInProgress()) {
-                    enqueueSend(Protocol.ERR + " Pertandingan_belum_mulai");
+            case Protocol.ADDBOT: {
+                Room r = requireRoom();
+                if (r == null) return;
+                if (!r.isLeader(this)) {
+                    enqueueSend(Protocol.ERR + " Hanya_ketua_room_yang_boleh_menambah_bot");
                     return;
                 }
-                server.getInputQueue().add(InputQueue.Command.surrender(player.id, true));
+                if (parts.length < 2) {
+                    enqueueSend(Protocol.ERR + " Format_ADDBOT_<Z|X>");
+                    return;
+                }
+                Team t;
+                try {
+                    t = Team.valueOf(parts[1].toUpperCase());
+                } catch (IllegalArgumentException ex) {
+                    enqueueSend(Protocol.ERR + " Tim_harus_Z_atau_X");
+                    return;
+                }
+                String err = r.addBot(t);
+                if (err != null) {
+                    enqueueSend(Protocol.ERR + " " + err);
+                    return;
+                }
+                r.broadcastLobbyUpdate();
                 break;
             }
+            case Protocol.REMOVEBOT: {
+                Room r = requireRoom();
+                if (r == null) return;
+                if (!r.isLeader(this)) {
+                    enqueueSend(Protocol.ERR + " Hanya_ketua_room_yang_boleh_menghapus_bot");
+                    return;
+                }
+                int botId;
+                try {
+                    botId = Integer.parseInt(parts.length >= 2 ? parts[1] : "");
+                } catch (NumberFormatException ex) {
+                    enqueueSend(Protocol.ERR + " Format_REMOVEBOT_<idBot>");
+                    return;
+                }
+                String err = r.removeBot(botId);
+                if (err != null) {
+                    enqueueSend(Protocol.ERR + " " + err);
+                    return;
+                }
+                r.broadcastLobbyUpdate();
+                break;
+            }
+            case Protocol.AUTOBOT: {
+                Room r = requireRoom();
+                if (r == null) return;
+                if (!r.isLeader(this)) {
+                    enqueueSend(Protocol.ERR + " Hanya_ketua_room_yang_boleh_menambah_bot");
+                    return;
+                }
+                String err = r.autoBalanceWithBots();
+                if (err != null) {
+                    enqueueSend(Protocol.ERR + " " + err);
+                    return;
+                }
+                r.broadcastLobbyUpdate();
+                break;
+            }
+            case Protocol.SURRENDER:
             case Protocol.UNSURRENDER: {
-                if (!server.isMatchInProgress()) {
+                Room r = room;
+                if (r == null || !r.isMatchInProgress()) {
                     enqueueSend(Protocol.ERR + " Pertandingan_belum_mulai");
                     return;
                 }
-                server.getInputQueue().add(InputQueue.Command.surrender(player.id, false));
+                r.getInputQueue().add(InputQueue.Command.surrender(player.id, Protocol.SURRENDER.equals(cmd)));
                 break;
             }
             case Protocol.CHAT: {
                 String msg = line.length() > 5 ? line.substring(5).trim() : "";
-                if (!msg.isEmpty()) {
-                    server.getRegistry().broadcastTcp(Protocol.CHATFROM + " " + player.name + " " + msg);
+                if (msg.isEmpty()) return;
+                Room r = room;
+                if (r != null) {
+                    r.broadcastTcp(Protocol.CHATFROM + " " + player.name + " " + msg);
+                } else {
+                    server.broadcastMainLobbyChat(player.name, msg);
                 }
                 break;
             }
             default:
                 enqueueSend(Protocol.ERR + " Perintah_tidak_dikenal_" + cmd);
                 break;
+        }
+    }
+
+    private Room requireRoom() {
+        Room r = room;
+        if (r == null) {
+            enqueueSend(Protocol.ERR + " Kamu_belum_masuk_room");
+        }
+        return r;
+    }
+
+    private void handleHello(String[] parts) {
+        if (player != null) {
+            enqueueSend(Protocol.ERR + " Sudah_terdaftar");
+            return;
+        }
+        if (!server.isRoomsMode() && server.isMatchInProgress()) {
+            enqueueSend(Protocol.ERR + " Pertandingan_sedang_berlangsung");
+            return;
+        }
+        if (parts.length < 2) {
+            enqueueSend(Protocol.ERR + " Format_HELLO_<nama>");
+            return;
+        }
+        String cleanName = sanitizeName(parts[1]);
+        player = server.getRegistry().registerNewPlayer(this, cleanName);
+        setName("ClientHandler-P" + player.id + "-" + cleanName);
+
+        if (server.isRoomsMode()) {
+            // Mode online: masuk lobby utama dulu, belum punya room
+            enqueueSend(Protocol.WELCOME + " " + player.id + " " + player.udpToken
+                    + " 0 " + server.getActualUdpPort() + " " + Protocol.MODE_ROOMS);
+            server.broadcastOnlineList();
+        } else {
+            // Mode SINGLE (LAN lama / Play vs Bot): langsung masuk room bawaan
+            Room def = server.getDefaultRoom();
+            String err = def.addMember(this);
+            if (err != null) {
+                enqueueSend(Protocol.ERR + " " + err);
+                return;
+            }
+            boolean isLeader = def.isLeader(this);
+            enqueueSend(Protocol.WELCOME + " " + player.id + " " + player.udpToken
+                    + " " + (isLeader ? "1" : "0") + " " + server.getActualUdpPort() + " " + Protocol.MODE_SINGLE);
+            def.broadcastLobbyUpdate();
+        }
+    }
+
+    private void handleUdpPort(String[] parts) {
+        if (parts.length < 2) {
+            enqueueSend(Protocol.ERR + " Format_UDPPORT_<port>");
+            return;
+        }
+        try {
+            int port = Integer.parseInt(parts[1]);
+            if (port <= 0 || port > 65535) throw new NumberFormatException();
+            // Hanya tebakan awal (LAN). Jika HELLO UDP sudah tiba, alamat asli dari paket
+            // (bisa alamat NAT/tunnel) jangan ditimpa dengan IP lokal klien.
+            if (player.udpAddr == null) {
+                player.udpAddr = new InetSocketAddress(socket.getInetAddress(), port);
+            }
+            enqueueSend(Protocol.OK);
+        } catch (NumberFormatException ex) {
+            enqueueSend(Protocol.ERR + " Port_UDP_tidak_valid");
+        }
+    }
+
+    private boolean requireRoomsMode() {
+        if (!server.isRoomsMode()) {
+            enqueueSend(Protocol.ERR + " Server_ini_tidak_memakai_mode_room");
+            return false;
+        }
+        return true;
+    }
+
+    private void handleRoomCreate() {
+        if (!requireRoomsMode()) return;
+        if (room != null) {
+            enqueueSend(Protocol.ERR + " Keluar_dari_room_sekarang_dulu");
+            return;
+        }
+        Room r = server.createRoomFor(this);
+        enqueueSend(Protocol.ROOM + " " + r.getCode() + " 1");
+        r.broadcastLobbyUpdate();
+        server.broadcastOnlineList();
+    }
+
+    private void handleRoomJoin(String[] parts) {
+        if (!requireRoomsMode()) return;
+        if (parts.length < 2) {
+            enqueueSend(Protocol.ERR + " Format_ROOMJOIN_<kode>");
+            return;
+        }
+        if (room != null) {
+            enqueueSend(Protocol.ERR + " Keluar_dari_room_sekarang_dulu");
+            return;
+        }
+        Room r = server.findRoom(parts[1]);
+        if (r == null) {
+            enqueueSend(Protocol.ERR + " Kode_room_tidak_ditemukan");
+            return;
+        }
+        String err = r.addMember(this);
+        if (err != null) {
+            enqueueSend(Protocol.ERR + " " + err);
+            return;
+        }
+        enqueueSend(Protocol.ROOM + " " + r.getCode() + " " + (r.isLeader(this) ? "1" : "0"));
+        r.broadcastTcp(Protocol.INFO + " " + player.name + "_masuk_room");
+        r.broadcastLobbyUpdate();
+        server.broadcastOnlineList();
+    }
+
+    private void handleRoomLeave() {
+        if (!requireRoomsMode()) return;
+        Room r = room;
+        if (r == null) {
+            enqueueSend(Protocol.ERR + " Kamu_belum_masuk_room");
+            return;
+        }
+        if (r.isMatchInProgress()) {
+            enqueueSend(Protocol.ERR + " Tidak_bisa_keluar_room_saat_pertandingan");
+            return;
+        }
+        server.leaveRoom(this);
+        enqueueSend(Protocol.ROOM + " -");
+        r.broadcastTcp(Protocol.INFO + " " + player.name + "_keluar_room");
+        server.broadcastOnlineList();
+    }
+
+    private void handleInvite(String[] parts) {
+        if (!requireRoomsMode()) return;
+        Room r = requireRoom();
+        if (r == null) return;
+        if (r.isMatchInProgress()) {
+            enqueueSend(Protocol.ERR + " Tidak_bisa_mengundang_saat_pertandingan");
+            return;
+        }
+        int targetId;
+        try {
+            targetId = Integer.parseInt(parts.length >= 2 ? parts[1] : "");
+        } catch (NumberFormatException ex) {
+            enqueueSend(Protocol.ERR + " Format_INVITE_<idPemain>");
+            return;
+        }
+        if (targetId == player.id) {
+            enqueueSend(Protocol.ERR + " Tidak_bisa_mengundang_diri_sendiri");
+            return;
+        }
+        ClientHandler target = server.getRegistry().findHandlerById(targetId);
+        if (target == null || target.getPlayer() == null) {
+            enqueueSend(Protocol.ERR + " Pemain_sudah_tidak_online");
+            return;
+        }
+        if (target.getRoom() != null) {
+            enqueueSend(Protocol.ERR + " " + target.getPlayer().name + "_sudah_ada_di_room_lain");
+            return;
+        }
+        target.enqueueSend(Protocol.INVITEFROM + " " + player.id + " " + player.name + " " + r.getCode());
+        enqueueSend(Protocol.INFO + " Undangan_terkirim_ke_" + target.getPlayer().name);
+    }
+
+    private void handleInviteDecline(String[] parts) {
+        if (!requireRoomsMode()) return;
+        try {
+            int inviterId = Integer.parseInt(parts.length >= 2 ? parts[1] : "");
+            ClientHandler inviter = server.getRegistry().findHandlerById(inviterId);
+            if (inviter != null) {
+                inviter.enqueueSend(Protocol.INFO + " " + player.name + "_menolak_undangan");
+            }
+        } catch (NumberFormatException ignored) {
         }
     }
 

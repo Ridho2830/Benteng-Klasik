@@ -274,6 +274,7 @@ public class RuleEngine {
 
         if (enforceUdpTimeout && state.config.udpTimeoutMs > 0) {
             for (Player p : state.players) {
+                if (p.isBot) continue;
                 if (p.lastUdpTimeMs > 0 && (nowMs - p.lastUdpTimeMs) > state.config.udpTimeoutMs) {
                     p.dirX = 0;
                     p.dirY = 0;
@@ -883,30 +884,20 @@ public class RuleEngine {
             }
         }
 
-        // Fallback deterministik: pindai grid kandidat acak di dalam penjara (Acuan 11.3 & 19.4)
-        List<float[]> candidates = new ArrayList<>();
-        float step = Math.max(4.0f, r * 0.7f);
-        for (float gy = minY; gy <= maxY + 0.01f; gy += step) {
-            for (float gx = minX; gx <= maxX + 0.01f; gx += step) {
-                candidates.add(new float[]{Math.min(gx, maxX), Math.min(gy, maxY)});
-            }
-        }
+        // Fallback terjamin: grid slot dengan jarak > 2(2r+1). Kapasitas grid sudah
+        // divalidasi >= N saat initializeMatch, dan pemain lain paling banyak N-1,
+        // sehingga minimal satu slot pasti bersih (Acuan 11.3). Tidak ada lagi
+        // "kandidat terbaik" yang memaksa overlap (K21).
+        List<float[]> candidates = GameState.prisonSlotGrid(prison, r, state.map.walls);
         Collections.shuffle(candidates, state.rng);
-
-        float[] bestCandidate = new float[]{(minX + maxX) / 2.0f, (minY + maxY) / 2.0f};
-        double bestMinDist = -1.0;
-
         for (float[] cand : candidates) {
             if (isClearPrisonSlot(cand[0], cand[1], requiredClearDist, occupiedPlayers)) {
                 return cand;
             }
-            double minD = minDistanceToPlayers(cand[0], cand[1], occupiedPlayers);
-            if (minD > bestMinDist) {
-                bestMinDist = minD;
-                bestCandidate = cand;
-            }
         }
-        return bestCandidate;
+        throw new IllegalStateException("Tidak ada slot spawn penjara yang valid ("
+                + candidates.size() + " slot, " + occupiedPlayers.size()
+                + " pemain lain). Map melanggar Bagian 11.3 / K21.");
     }
 
     private boolean isClearPrisonSlot(float cx, float cy, float minClearDist, List<Player> others) {

@@ -21,6 +21,8 @@ public class UdpClient {
     private int token;
     private final InputState inputState;
     private final int inputRateHz;
+    private final Object sendLock = new Object();
+    private int inputSeq = 0;
 
     private volatile boolean running = false;
     private volatile Snapshot latestSnapshot = null;
@@ -43,7 +45,11 @@ public class UdpClient {
         this.latestSnapshot = null;
         this.lastSnapSeq = -1;
         this.lastSnapshotTimeMs = 0L;
+        synchronized (sendLock) {
+            this.inputSeq = 0;
+        }
         this.running = true;
+        this.inputState.setOnChangeListener(this::sendInputImmediately);
 
         receiverThread = new Thread(this::receiveLoop, "UdpClientReceiver");
         receiverThread.setDaemon(true);
@@ -94,8 +100,36 @@ public class UdpClient {
         }
     }
 
+    /**
+     * Kirim paket INPUT segera begitu tombol gerak/sprint berubah (event-driven),
+     * memotong jeda tunggu interval heartbeat agar kontrol terasa instan.
+     */
+    public void sendInputImmediately() {
+        if (!running) return;
+        sendCurrentInputPacket();
+    }
+
+    private void sendCurrentInputPacket() {
+        DatagramSocket sock = this.socket;
+        InetSocketAddress addr = this.serverAddr;
+        if (!running || sock == null || sock.isClosed() || addr == null) return;
+        synchronized (sendLock) {
+            if (!running || sock.isClosed()) return;
+            try {
+                byte[] inputBytes = PacketCodec.encodeInput(
+                        token,
+                        ++inputSeq,
+                        inputState.getDirX(),
+                        inputState.getDirY(),
+                        inputState.isSprintHeld()
+                );
+                sock.send(new DatagramPacket(inputBytes, inputBytes.length, addr));
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     private void sendLoop() {
-        int seq = 0;
         long intervalMs = Math.max(10L, 1000L / inputRateHz);
         long lastHelloMs = 0L;
 
@@ -105,19 +139,16 @@ public class UdpClient {
                 // Bagian 11.2: Ack manual - kirim HELLO UDP tiap 500 ms sampai snapshot pertama tiba
                 if (latestSnapshot == null && (now - lastHelloMs >= 500L)) {
                     byte[] helloBytes = PacketCodec.encodeHello(token);
-                    socket.send(new DatagramPacket(helloBytes, helloBytes.length, serverAddr));
+                    synchronized (sendLock) {
+                        if (socket != null && !socket.isClosed()) {
+                            socket.send(new DatagramPacket(helloBytes, helloBytes.length, serverAddr));
+                        }
+                    }
                     lastHelloMs = now;
                 }
 
-                // Kirim paket INPUT arah gerak + hold-to-sprint
-                byte[] inputBytes = PacketCodec.encodeInput(
-                        token,
-                        ++seq,
-                        inputState.getDirX(),
-                        inputState.getDirY(),
-                        inputState.isSprintHeld()
-                );
-                socket.send(new DatagramPacket(inputBytes, inputBytes.length, serverAddr));
+                // Kirim heartbeat paket INPUT arah gerak + hold-to-sprint
+                sendCurrentInputPacket();
 
                 Thread.sleep(intervalMs);
             } catch (InterruptedException ie) {
@@ -130,6 +161,7 @@ public class UdpClient {
 
     public void stop() {
         running = false;
+        inputState.setOnChangeListener(null);
         if (senderThread != null) senderThread.interrupt();
         if (socket != null) {
             socket.close();

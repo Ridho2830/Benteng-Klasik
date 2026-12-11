@@ -9,6 +9,7 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Modul 1 (Stream I/O): Menulis log jalannya pertandingan ke logs/match-<waktu>.log
@@ -18,6 +19,7 @@ import java.time.format.DateTimeFormatter;
  */
 public class MatchLogger implements AutoCloseable {
     private static final DateTimeFormatter FILE_TS = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
+    private static final AtomicInteger FILE_SEQ = new AtomicInteger(0);
 
     private final File logFile;
     private final PrintWriter out;
@@ -31,7 +33,7 @@ public class MatchLogger implements AutoCloseable {
         if (!logsDir.exists() && !logsDir.mkdirs()) {
             throw new IOException("Gagal membuat direktori log: " + logsDir.getAbsolutePath());
         }
-        String fname = "match-" + LocalDateTime.now().format(FILE_TS) + ".log";
+        String fname = "match-" + LocalDateTime.now().format(FILE_TS) + "-" + FILE_SEQ.incrementAndGet() + ".log";
         this.logFile = new File(logsDir, fname);
         this.out = new PrintWriter(new BufferedWriter(
                 new OutputStreamWriter(new FileOutputStream(this.logFile, true), StandardCharsets.UTF_8)));

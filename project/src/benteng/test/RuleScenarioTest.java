@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -62,6 +63,9 @@ public class RuleScenarioTest {
         runTest("T-13 Fuzzing 1.500 Tick + Pemeriksaan Invariant I01-I18 & Spawn Penjara", RuleScenarioTest::testT13_InvariantsFuzzing);
         runTest("T-14 Modul 1 & 2: MapLoader Validasi, MapDownloader Error, & Replay .rep", RuleScenarioTest::testT14_IoValidationAndReplay);
         runTest("T-15 Integrasi Penuh Modul 3-6: Live GameServer TCP+UDP + Handshake + Filtrasi", RuleScenarioTest::testT15_LiveTcpUdpIntegration);
+        runTest("T-16 Kapasitas Slot Spawn Penjara Terjamin & Tolak Map Terlalu Kecil (Bagian 11.3 / K21)", RuleScenarioTest::testT16_PrisonSpawnCapacity);
+        runTest("T-17 Mode Online Multi-Room: Buat Room, Undang, Gabung Kode, 2 Laga Paralel", RuleScenarioTest::testT17_MultiRoomOnline);
+        runTest("T-18 Bot Fleksibel di Room (3 Manusia + 1 Bot = 2v2, ADDBOT/REMOVEBOT/AUTOBOT)", RuleScenarioTest::testT18_RoomBotsAndAutoBalance);
 
         System.out.println("======================================================================");
         System.out.printf(" HASIL AKHIR: %d PASS, %d FAIL%n", passed, failed);
@@ -950,6 +954,402 @@ public class RuleScenarioTest {
     // -------------------------------------------------------------------------
     // Assertion helpers
     // -------------------------------------------------------------------------
+    // =========================================================================
+    // T-16: Slot spawn penjara terjamin (Acuan 11.3) & penolakan map terlalu kecil (K21)
+    // =========================================================================
+    private static void testT16_PrisonSpawnCapacity() throws Exception {
+        String[] maps = {"maps/lapangan_sekolah.txt", "maps/contoh.txt"};
+        Random rng = new Random(2026L);
+        for (String mapPath : maps) {
+            for (int perTeam = 1; perTeam <= 5; perTeam++) {
+                GameConfig cfg = ConfigLoader.load("config/game.properties");
+                MapData map = MapLoader.load(mapPath, cfg);
+                GameState st = new GameState(cfg, map, new Random(perTeam));
+                int id = 1;
+                for (int i = 0; i < perTeam; i++) st.players.add(new Player(id++, "Z" + i, Team.Z));
+                for (int i = 0; i < perTeam; i++) st.players.add(new Player(id++, "X" + i, Team.X));
+                st.initializeMatch(); // tidak boleh melempar untuk 1v1..5v5 di map bawaan
+
+                float r = cfg.playerRadius;
+                float clear = 2.0f * r + 1.0f;
+                for (Team owner : Team.values()) {
+                    Rect prison = st.getPrisonOwnedBy(owner);
+                    List<float[]> slots = GameState.prisonSlotGrid(prison, r, map.walls);
+                    assertTrue(slots.size() >= st.totalPlayers, mapPath + " " + perTeam + "v" + perTeam
+                            + " slot penjara " + owner + " = " + slots.size() + " < N");
+                    for (float[] s : slots) {
+                        assertTrue(prison.containsCircleFully(new Circle(s[0], s[1], r), 0.01f),
+                                "slot harus memuat seluruh hitbox di penjara");
+                    }
+                    // Adversarial: N-1 pemain lain diletakkan acak di dalam/sekitar penjara,
+                    // termasuk tepat di pusat slot. Harus selalu tersisa minimal satu slot bersih.
+                    for (int trial = 0; trial < 400; trial++) {
+                        List<float[]> others = new ArrayList<>();
+                        for (int k = 0; k < st.totalPlayers - 1; k++) {
+                            if (rng.nextBoolean()) {
+                                float[] s = slots.get(rng.nextInt(slots.size()));
+                                others.add(new float[]{s[0] + (rng.nextFloat() - 0.5f) * 2 * clear,
+                                                       s[1] + (rng.nextFloat() - 0.5f) * 2 * clear});
+                            } else {
+                                others.add(new float[]{prison.x + rng.nextFloat() * prison.w,
+                                                       prison.y + rng.nextFloat() * prison.h});
+                            }
+                        }
+                        boolean found = false;
+                        for (float[] s : slots) {
+                            boolean ok = true;
+                            for (float[] o : others) {
+                                if (Math.hypot(s[0] - o[0], s[1] - o[1]) <= clear) { ok = false; break; }
+                            }
+                            if (ok) { found = true; break; }
+                        }
+                        assertTrue(found, "selalu harus ada slot bersih dengan N-1 pemain lain");
+                    }
+                }
+            }
+        }
+
+        // Map/roster yang tidak muat harus DITOLAK saat inisialisasi, bukan dipaksa overlap.
+        GameConfig big = ConfigLoader.load("config/game.properties");
+        big.playerRadius = 40.0f;
+        big.prisonSizePerPlayer = 0.0f;
+        MapData map = MapLoader.load("maps/contoh.txt", big);
+        GameState st = new GameState(big, map, new Random(1L));
+        for (int i = 0; i < 5; i++) st.players.add(new Player(i + 1, "Z" + i, Team.Z));
+        for (int i = 0; i < 5; i++) st.players.add(new Player(i + 6, "X" + i, Team.X));
+        boolean rejected = false;
+        try {
+            st.initializeMatch();
+        } catch (IllegalStateException expected) {
+            rejected = expected.getMessage().contains("11.3");
+        }
+        assertTrue(rejected, "penjara terlalu kecil harus ditolak dengan IllegalStateException");
+    }
+
+    // =========================================================================
+    // T-17: Server --rooms: lobby utama, buat room, undang, gabung lewat kode,
+    //       dua pertandingan paralel yang tidak saling bocor (TCP & UDP).
+    // =========================================================================
+    private static final class Peer implements TcpClient.Listener {
+        final String name;
+        final LinkedBlockingQueue<String> lines = new LinkedBlockingQueue<>();
+        final TcpClient tcp = new TcpClient(this);
+        final UdpClient udp = new UdpClient(new InputState(), 30);
+        volatile int id = -1;
+
+        Peer(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public void onTcpLine(String line) {
+            if (line.startsWith("WELCOME ")) {
+                String[] p = line.split("\\s+");
+                id = Integer.parseInt(p[1]);
+                try {
+                    udp.start("127.0.0.1", Integer.parseInt(p[4]), Integer.parseInt(p[2]));
+                } catch (Exception ignored) {
+                }
+            }
+            lines.add(line);
+        }
+
+        @Override
+        public void onTcpDisconnected(String reason) {
+        }
+
+        /** Tunggu baris yang diawali prefix (baris lain dibuang). */
+        String await(String prefix, long ms) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + ms;
+            while (true) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) return null;
+                String l = lines.poll(left, TimeUnit.MILLISECONDS);
+                if (l == null) return null;
+                if (l.startsWith(prefix)) return l;
+            }
+        }
+
+        /** true jika dalam ms tidak ada baris dengan prefix. */
+        boolean quiet(String prefix, long ms) throws InterruptedException {
+            return await(prefix, ms) == null;
+        }
+
+        void send(String l) {
+            tcp.sendLine(l);
+        }
+
+        void close() {
+            udp.stop();
+            tcp.disconnect();
+        }
+    }
+
+    private static void testT17_MultiRoomOnline() throws Exception {
+        GameConfig cfg = ConfigLoader.load("config/game.properties");
+        cfg.tcpPort = 0;
+        cfg.udpPort = 0;
+        cfg.modeTimeSeconds = 120;
+        cfg.roomsMode = true;
+        MapData map = MapLoader.load("maps/lapangan_sekolah.txt", cfg);
+        GameServer server = new GameServer(cfg, map);
+        server.startServer();
+        int port = server.getActualTcpPort();
+
+        Peer a = new Peer("Andi"), b = new Peer("Budi"), c = new Peer("Citra"), d = new Peer("Dewi");
+        Peer[] all = {a, b, c, d};
+        try {
+            for (Peer p : all) {
+                p.tcp.connect("127.0.0.1", port, p.name);
+                String w = p.await("WELCOME ", 2000);
+                assertTrue(w != null && w.endsWith(" R"), "WELCOME mode ROOMS harus diakhiri R: " + w);
+            }
+            // Pemain di lobby utama belum boleh START / pilih tim
+            a.send("START");
+            assertTrue(a.await("ERR Kamu_belum_masuk_room", 1500) != null, "START tanpa room harus ditolak");
+
+            // Daftar online memuat keempat pemain berstatus L
+            a.send("ONLINE");
+            String online = a.await("ONLINE ", 1500);
+            for (Peer p : all) {
+                assertTrue(online != null && online.contains(p.id + ":" + p.name + ":L"),
+                        "ONLINE harus memuat " + p.name + ": " + online);
+            }
+
+            // Andi membuat room dan mengundang Budi
+            a.send("ROOMCREATE");
+            String roomA = a.await("ROOM ", 1500);
+            assertTrue(roomA != null && roomA.matches("ROOM [A-Z2-9]{5} 1"), "Kode room tidak valid: " + roomA);
+            String codeA = roomA.split(" ")[1];
+
+            a.send("INVITE " + b.id);
+            String inv = b.await("INVITEFROM ", 1500);
+            assertEq("INVITEFROM " + a.id + " Andi " + codeA, inv, "Isi undangan");
+            b.send("ROOMJOIN " + codeA);
+            assertEq("ROOM " + codeA + " 0", b.await("ROOM ", 1500), "Budi masuk room Andi");
+
+            // Citra membuat room kedua; Dewi menolak undangan lalu salah kode, lalu gabung dengan kode benar
+            c.send("ROOMCREATE");
+            String codeC = c.await("ROOM ", 1500).split(" ")[1];
+            assertTrue(!codeC.equals(codeA), "Kode room harus unik");
+            c.send("INVITE " + d.id);
+            assertTrue(d.await("INVITEFROM ", 1500) != null, "Dewi harus menerima undangan");
+            d.send("INVITEDECLINE " + c.id);
+            assertTrue(c.await("INFO Dewi_menolak_undangan", 1500) != null, "Citra diberi tahu undangan ditolak");
+            d.send("ROOMJOIN ZZZZZ");
+            assertTrue(d.await("ERR Kode_room_tidak_ditemukan", 1500) != null, "Kode salah harus ditolak");
+            d.send("ROOMJOIN " + codeC.toLowerCase());
+            assertEq("ROOM " + codeC + " 0", d.await("ROOM ", 1500), "Kode room tidak peka huruf besar/kecil");
+
+            // Mengundang pemain yang sudah di room lain ditolak
+            a.send("INVITE " + c.id);
+            assertTrue(a.await("ERR Citra_sudah_ada_di_room_lain", 1500) != null, "Undang pemain ber-room harus ditolak");
+
+            // Hanya ketua yang boleh START
+            b.send("START");
+            assertTrue(b.await("ERR Hanya_ketua_room_yang_boleh_START", 1500) != null, "Non-ketua tidak boleh START");
+
+            // Kedua room siap & mulai -> dua pertandingan paralel
+            a.send("TEAM Z"); b.send("TEAM X"); c.send("TEAM Z"); d.send("TEAM X");
+            for (Peer p : all) p.send("READY 1");
+            Thread.sleep(150);
+            a.send("START");
+            c.send("START");
+            for (Peer p : all) {
+                assertTrue(p.await("START ", 3000) != null, p.name + " harus menerima START");
+            }
+            assertTrue(server.findRoom(codeA).isMatchInProgress() && server.findRoom(codeC).isMatchInProgress(),
+                    "Kedua room harus bertanding bersamaan");
+
+            // UDP: tiap pemain menerima snapshot room-nya sendiri (berisi 2 pemain, bukan 4)
+            for (Peer p : all) {
+                Snapshot snap = null;
+                for (int i = 0; i < 40 && snap == null; i++) {
+                    Thread.sleep(50);
+                    snap = p.udp.getLatestSnapshot();
+                }
+                assertTrue(snap != null, p.name + " harus menerima snapshot UDP");
+                assertEq(2, snap.players.size(), p.name + " hanya boleh melihat pemain room-nya");
+            }
+
+            // Chat room tidak bocor ke room lain
+            a.send("CHAT halo_room_A");
+            assertTrue(b.await("CHATFROM Andi halo_room_A", 1500) != null, "Chat sampai ke anggota room");
+            assertTrue(c.quiet("CHATFROM Andi", 400), "Chat room A tidak boleh sampai ke room C");
+
+            // Budi menyerah -> hanya room A selesai; room C tetap berjalan
+            b.send("SURRENDER");
+            String endA = a.await("END ", 3000);
+            assertTrue(endA != null && endA.contains("WIN_Z") && endA.contains("SURRENDER"), "Room A selesai: " + endA);
+            assertTrue(c.quiet("END ", 500), "Room C tidak boleh ikut selesai");
+            assertTrue(server.findRoom(codeC).isMatchInProgress(), "Room C masih bertanding");
+
+            d.send("SURRENDER");
+            String endC = c.await("END ", 3000);
+            assertTrue(endC != null && endC.contains("WIN_Z"), "Room C selesai: " + endC);
+
+            // Setelah laga, Budi keluar room; Andi tetap ketua. Andi keluar -> room kosong dihapus
+            Thread.sleep(150);
+            b.send("ROOMLEAVE");
+            assertEq("ROOM -", b.await("ROOM ", 1500), "Budi kembali ke lobby utama");
+            a.send("ROOMLEAVE");
+            assertEq("ROOM -", a.await("ROOM ", 1500), "Andi kembali ke lobby utama");
+            Thread.sleep(100);
+            assertTrue(server.findRoom(codeA) == null, "Room kosong harus dihapus");
+
+            // Ketua room C putus -> Dewi jadi ketua baru
+            c.close();
+            String lobby = null;
+            for (int i = 0; i < 5; i++) {
+                lobby = d.await("LOBBY ", 1500);
+                if (lobby != null && lobby.contains(":H")) break;
+            }
+            assertTrue(lobby != null && lobby.contains(d.id + ":Dewi:") && lobby.contains(":H"),
+                    "Dewi harus menjadi ketua baru: " + lobby);
+        } finally {
+            for (Peer p : all) p.close();
+            server.stopServer();
+        }
+    }
+
+    // =========================================================================
+    // T-18: Bot server-side fleksibel di dalam Room (3 manusia + 1 bot = 2v2)
+    // =========================================================================
+    private static void testT18_RoomBotsAndAutoBalance() throws Exception {
+        GameConfig cfg = ConfigLoader.load("config/game.properties");
+        cfg.tcpPort = 0;
+        cfg.udpPort = 0;
+        cfg.modeTimeSeconds = 120;
+        cfg.roomsMode = true;
+        MapData map = MapLoader.load("maps/lapangan_sekolah.txt", cfg);
+        GameServer server = new GameServer(cfg, map);
+        server.startServer();
+        int port = server.getActualTcpPort();
+
+        Peer p1 = new Peer("Rendi"), p2 = new Peer("Dina"), p3 = new Peer("Fajar");
+        Peer[] humans = {p1, p2, p3};
+        try {
+            for (Peer p : humans) {
+                p.tcp.connect("127.0.0.1", port, p.name);
+                assertTrue(p.await("WELCOME ", 2000) != null, p.name + " harus menerima WELCOME");
+            }
+
+            // Rendi buat room, Dina & Fajar gabung -> 3 manusia (2 di Z, 1 di X)
+            p1.send("ROOMCREATE");
+            String roomLine = p1.await("ROOM ", 1500);
+            assertTrue(roomLine != null, "ROOMCREATE harus membalas ROOM");
+            String code = roomLine.split("\\s+")[1];
+
+            p2.send("ROOMJOIN " + code);
+            assertTrue(p2.await("ROOM " + code, 1500) != null, "Dina harus masuk room");
+            p3.send("ROOMJOIN " + code);
+            assertTrue(p3.await("ROOM " + code, 1500) != null, "Fajar harus masuk room");
+
+            p1.send("TEAM Z");
+            p2.send("TEAM Z");
+            p3.send("TEAM X");
+            Thread.sleep(150);
+
+            // Non-ketua tidak boleh tambah bot
+            p2.lines.clear();
+            p2.send("ADDBOT X");
+            assertTrue(p2.await("ERR Hanya_ketua_room", 1500) != null, "Non-ketua tidak boleh ADDBOT");
+
+            // Ketua klik AUTOBOT -> otomatis tambah 1 bot ke Tim X agar jadi 2v2
+            p1.lines.clear();
+            p1.send("AUTOBOT");
+            String lobAfterAuto = p1.await("LOBBY ", 1500);
+            assertTrue(lobAfterAuto != null && lobAfterAuto.contains(":X:1:B"),
+                    "AUTOBOT harus menambah 1 bot Tim X: " + lobAfterAuto);
+
+            // Uji ADDBOT manual lalu REMOVEBOT
+            p1.lines.clear();
+            p1.send("ADDBOT Z");
+            String lobAddZ = p1.await("LOBBY ", 1500);
+            assertTrue(lobAddZ != null && lobAddZ.contains(":Z:1:B"),
+                    "ADDBOT Z harus menambah bot Tim Z: " + lobAddZ);
+            int botZId = -1;
+            for (String item : lobAddZ.substring(6).trim().split(";")) {
+                String[] f = item.split(":");
+                if (f.length >= 5 && "B".equals(f[4]) && "Z".equals(f[2])) {
+                    botZId = Integer.parseInt(f[0]);
+                }
+            }
+            assertTrue(botZId > 0, "ID bot Tim Z harus ditemukan");
+            p1.lines.clear();
+            p1.send("REMOVEBOT " + botZId);
+            String lobAfterRem = p1.await("LOBBY ", 1500);
+            assertTrue(lobAfterRem != null && !lobAfterRem.contains(":Z:1:B") && lobAfterRem.contains(":X:1:B"),
+                    "Bot Tim Z harus terhapus sementara bot Tim X tetap ada: " + lobAfterRem);
+
+            // Temukan ID bot Tim X yang tersisa
+            int botXId = -1;
+            for (String item : lobAfterRem.substring(6).trim().split(";")) {
+                String[] f = item.split(":");
+                if (f.length >= 5 && "B".equals(f[4]) && "X".equals(f[2])) {
+                    botXId = Integer.parseInt(f[0]);
+                }
+            }
+            assertTrue(botXId > 0, "ID bot Tim X harus ditemukan");
+
+            // Semua manusia READY, bot sudah otomatis READY -> START 2v2!
+            for (Peer p : humans) p.send("READY 1");
+            Thread.sleep(100);
+            p1.send("START");
+            for (Peer p : humans) {
+                assertTrue(p.await("START ", 2000) != null, p.name + " harus menerima START 2v2 campuran bot");
+            }
+
+            // Pastikan snapshot memuat 4 pemain (3 manusia + 1 bot) dan bot benar-benar bergerak!
+            Snapshot firstSnap = null;
+            for (int i = 0; i < 40 && firstSnap == null; i++) {
+                Thread.sleep(40);
+                firstSnap = p1.udp.getLatestSnapshot();
+            }
+            assertTrue(firstSnap != null, "Rendi harus menerima snapshot awal");
+            assertEq(4, firstSnap.players.size(), "Snapshot 2v2 campuran harus berisi 4 pemain");
+
+            float botStartX = -1, botStartY = -1;
+            for (Snapshot.PlayerView pv : firstSnap.players) {
+                if ((pv.id & 0xFF) == botXId) {
+                    botStartX = pv.x;
+                    botStartY = pv.y;
+                }
+            }
+            assertTrue(botStartX >= 0, "Bot X harus terlihat di snapshot awal");
+
+            Thread.sleep(350);
+            Snapshot laterSnap = p1.udp.getLatestSnapshot();
+            float botNowX = botStartX, botNowY = botStartY;
+            for (Snapshot.PlayerView pv : laterSnap.players) {
+                if ((pv.id & 0xFF) == botXId) {
+                    botNowX = pv.x;
+                    botNowY = pv.y;
+                }
+            }
+            double botMoved = Math.hypot(botNowX - botStartX, botNowY - botStartY);
+            assertTrue(botMoved > 5.0, "ServerBotAI harus menggerakkan bot di arena (gerak=" + botMoved + ")");
+
+            // Fajar (satu-satunya manusia di Tim X bersama 1 bot) menekan SURRENDER -> bot ikut setuju
+            p3.send("SURRENDER");
+            String endLine = p1.await("END ", 3000);
+            assertTrue(endLine != null && endLine.contains("WIN_Z") && endLine.contains("SURRENDER"),
+                    "Menyerah tim campuran manusia+bot harus menyelesaikan match: " + endLine);
+
+            // Semua manusia keluar -> room dibersihkan (bot tidak membuat room menggantung)
+            Thread.sleep(150);
+            for (Peer p : humans) {
+                p.send("ROOMLEAVE");
+                assertEq("ROOM -", p.await("ROOM ", 1500), p.name + " keluar ke lobby utama");
+            }
+            Thread.sleep(100);
+            assertTrue(server.findRoom(code) == null, "Room yang hanya tersisa bot harus ditutup & dihapus");
+        } finally {
+            for (Peer p : humans) p.close();
+            server.stopServer();
+        }
+    }
+
     private static void assertNums(GameState st, int... expected) {
         for (int i = 0; i < expected.length; i++) {
             int actual = st.players.get(i).number;

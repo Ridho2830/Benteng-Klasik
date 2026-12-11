@@ -105,6 +105,11 @@ public class GameState {
         this.prisonZ = map.getPrison(Team.Z, config, maxTeamSize);
         this.prisonX = map.getPrison(Team.X, config, maxTeamSize);
 
+        // Bagian 11.3 & K21: pastikan tiap penjara punya minimal N slot spawn terjamin
+        // sebelum pertandingan dimulai. Gagal di sini = kesalahan desain map, bukan runtime.
+        validatePrisonCapacity(Team.Z, prisonZ);
+        validatePrisonCapacity(Team.X, prisonX);
+
         this.outsideOrder.clear();
         this.scoreBoard.reset();
         this.surrenderVote.reset(Math.max(1, teamSizeZ), Math.max(1, teamSizeX));
@@ -119,6 +124,58 @@ public class GameState {
         this.endResult = "";
         this.endReason = "";
         this.endTick = -1L;
+    }
+
+    /**
+     * Jarak antar-slot spawn penjara. Dua slot berjarak lebih dari 2 * (2r + 1)
+     * menjamin satu pemain tidak dapat "menutup" (berjarak <= 2r + 1) dua slot
+     * sekaligus. Dengan N slot dan paling banyak N-1 pemain lain, selalu ada
+     * minimal satu slot yang bersih (Acuan 11.3, dengan d = 2r).
+     */
+    public static float prisonSlotSpacing(float playerRadius) {
+        return 4.0f * playerRadius + 3.0f;
+    }
+
+    /**
+     * Grid kandidat spawn yang valid terhadap geometri penjara dan tembok:
+     * seluruh hitbox muat di penjara dan tidak menyentuh tembok mana pun.
+     */
+    public static List<float[]> prisonSlotGrid(Rect prison, float r, List<Rect> walls) {
+        List<float[]> slots = new ArrayList<>();
+        float minX = prison.x + r, maxX = prison.x + prison.w - r;
+        float minY = prison.y + r, maxY = prison.y + prison.h - r;
+        if (maxX < minX || maxY < minY) return slots;
+
+        float step = prisonSlotSpacing(r);
+        int cols = (int) Math.floor((maxX - minX) / step) + 1;
+        int rows = (int) Math.floor((maxY - minY) / step) + 1;
+        // Ratakan grid di tengah penjara agar sisa ruang terbagi ke kedua sisi
+        float offX = ((maxX - minX) - (cols - 1) * step) / 2.0f;
+        float offY = ((maxY - minY) - (rows - 1) * step) / 2.0f;
+
+        for (int row = 0; row < rows; row++) {
+            for (int col = 0; col < cols; col++) {
+                float cx = minX + offX + col * step;
+                float cy = minY + offY + row * step;
+                Circle c = new Circle(cx, cy, r);
+                boolean hitsWall = false;
+                for (Rect wall : walls) {
+                    if (wall.touchesCircle(c, 0.5f)) { hitsWall = true; break; }
+                }
+                if (!hitsWall) slots.add(new float[]{cx, cy});
+            }
+        }
+        return slots;
+    }
+
+    private void validatePrisonCapacity(Team owner, Rect prison) {
+        int slots = prisonSlotGrid(prison, config.playerRadius, map.walls).size();
+        if (slots < totalPlayers) {
+            throw new IllegalStateException(String.format(
+                    "Penjara tim %s di map '%s' hanya punya %d slot spawn terjamin, butuh %d (N pemain). "
+                    + "Perbesar penjara atau kurangi pemain (Bagian 11.3 / K21).",
+                    owner, map.name, slots, totalPlayers));
+        }
     }
 
     private void placeInitialTeamOnFortress(List<Player> members, Circle fort, boolean facingRight) {

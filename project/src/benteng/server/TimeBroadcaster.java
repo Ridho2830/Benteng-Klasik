@@ -1,27 +1,20 @@
 package benteng.server;
 
 import benteng.common.Protocol;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Modul 3 (Daemon Thread - setDaemon(true)) & Modul 4 (Atomic):
- * Mengirimkan sisa waktu pertandingan dan skor terbaru setiap 1 detik lewat TCP.
+ * Modul 3 (Daemon Thread - setDaemon(true)):
+ * Setiap 1 detik mengirim sisa waktu dan skor terbaru lewat TCP ke anggota
+ * setiap room yang sedang bertanding. Nilai tick & skor dibaca dari Atomic
+ * milik room (Modul 4), jadi thread ini tidak perlu mengunci GameState.
  */
 public final class TimeBroadcaster extends Thread {
     private final GameServer server;
-    private final AtomicLong tickCounter;
-    private final AtomicInteger latestScoreZ;
-    private final AtomicInteger latestScoreX;
 
-    public TimeBroadcaster(GameServer server, AtomicLong tickCounter,
-                           AtomicInteger latestScoreZ, AtomicInteger latestScoreX) {
+    public TimeBroadcaster(GameServer server) {
         super("TimeBroadcaster");
         setDaemon(true); // Wajib daemon thread sesuai Modul 3 (Bagian 8.1 & 8.3)
         this.server = server;
-        this.tickCounter = tickCounter;
-        this.latestScoreZ = latestScoreZ;
-        this.latestScoreX = latestScoreX;
     }
 
     @Override
@@ -33,21 +26,20 @@ public final class TimeBroadcaster extends Thread {
                 return;
             }
 
-            if (!server.isMatchInProgress()) continue;
-
             int tickRate = Math.max(1, server.getConfig().tickRate);
             int modeTime = server.getConfig().modeTimeSeconds;
-            long currentTick = tickCounter.get();
 
-            int remainingSec = 0;
-            if (modeTime > 0) {
-                int elapsedSec = (int) (currentTick / tickRate);
-                remainingSec = Math.max(0, modeTime - elapsedSec);
+            for (Room room : server.snapshotRooms()) {
+                if (!room.isMatchInProgress()) continue;
+                long currentTick = room.getTickCounter().get();
+                int remainingSec = 0;
+                if (modeTime > 0) {
+                    int elapsedSec = (int) (currentTick / tickRate);
+                    remainingSec = Math.max(0, modeTime - elapsedSec);
+                }
+                room.broadcastTcp(Protocol.TIME + " " + remainingSec);
+                room.broadcastTcp(Protocol.SCORE + " " + room.getLatestScoreZ() + " " + room.getLatestScoreX());
             }
-
-            ClientRegistry reg = server.getRegistry();
-            reg.broadcastTcp(Protocol.TIME + " " + remainingSec);
-            reg.broadcastTcp(Protocol.SCORE + " " + latestScoreZ.get() + " " + latestScoreX.get());
         }
     }
 }

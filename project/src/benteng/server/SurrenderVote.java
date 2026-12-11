@@ -49,6 +49,10 @@ public final class SurrenderVote {
         return setFor(team).size();
     }
 
+    public synchronized boolean hasVoted(Team team, int playerId) {
+        return setFor(team).contains(playerId);
+    }
+
     public synchronized int getNeededVotes(Team team) {
         return (teamSize[team.ordinal()] / 2) + 1;
     }

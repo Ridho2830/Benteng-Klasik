@@ -73,7 +73,21 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
     private volatile int myUdpToken = 0;
     private volatile int serverUdpPort = 5001;
     private volatile boolean amIRoomLeader = false;
+    private volatile boolean serverRoomsMode = false;
+    private volatile String currentRoomCode = null;
+
+    // Alamat UDP publik (tunnel playit.gg) dari config/game.properties; kosong = pakai host & port WELCOME
+    private volatile String udpPublicHost = "";
+    private volatile int udpPublicPort = 0;
     private volatile Team myTeam = Team.Z;
+
+    // Override alamat server sementara lewat tombol "Atur Server" saat demo LAN/kelas
+    private volatile boolean hasCustomServerOverride = false;
+    private volatile String customServerHost = "127.0.0.1";
+    private volatile int customTcpPort = 5000;
+    private volatile String customUdpPublicHost = "";
+    private volatile int customUdpPublicPort = 0;
+    private volatile int activeTcpPort = 5000;
 
     private volatile MapData syncedMap;
     private volatile int matchModeTime = 180;
@@ -235,20 +249,33 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
     }
 
     private void connectOnlineSilently() {
-        // Reload config/game.properties setiap kali buka Play Online agar perubahan IP/Port langsung terbaca
+        // Reload config/game.properties setiap kali buka Play Online kecuali user memakai override "Atur Server"
         String host = config.serverHost;
         int port = config.tcpPort;
-        try {
-            GameConfig latest = ConfigLoader.load("config/game.properties");
-            host = latest.serverHost;
-            port = latest.tcpPort;
-        } catch (Exception ignored) {
+        udpPublicHost = config.udpPublicHost;
+        udpPublicPort = config.udpPublicPort;
+        if (hasCustomServerOverride) {
+            host = customServerHost;
+            port = customTcpPort;
+            udpPublicHost = customUdpPublicHost;
+            udpPublicPort = customUdpPublicPort;
+        } else {
+            try {
+                GameConfig latest = ConfigLoader.load("config/game.properties");
+                host = latest.serverHost;
+                port = latest.tcpPort;
+                udpPublicHost = latest.udpPublicHost;
+                udpPublicPort = latest.udpPublicPort;
+            } catch (Exception ignored) {
+            }
         }
 
         final String targetHost = host;
         final int targetPort = port;
         this.activeServerHost = targetHost;
-        onlineLobbyPanel.setOnlineState(false, false, "Menghubungkan ke Ruang Tunggu Online...");
+        this.activeTcpPort = targetPort;
+        onlineLobbyPanel.setOnlineState(false, false,
+                "Menghubungkan ke server " + targetHost + ":" + targetPort + "...");
 
         Thread connector = new Thread(() -> {
             try {
@@ -258,7 +285,8 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                     if (sessionMode == SessionMode.ONLINE) {
                         onlineLobbyPanel.setOnlineState(
                                 false, false,
-                                "Server Online belum aktif. Nyalakan server lalu klik 'Coba Hubungkan Lagi'."
+                                "Server " + targetHost + ":" + targetPort
+                                        + " belum aktif. Cek server / klik 'Atur Server'."
                         );
                     }
                 });
@@ -268,8 +296,63 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
         connector.start();
     }
 
+    public String getActiveServerHost() {
+        return activeServerHost;
+    }
+
+    public int getActiveTcpPort() {
+        return activeTcpPort;
+    }
+
+    public String getUdpPublicHost() {
+        return udpPublicHost;
+    }
+
+    public int getUdpPublicPort() {
+        return udpPublicPort;
+    }
+
+    public void applyServerOverrideAndReconnect(String host, int tcpPort, String udpHost, int udpPort) {
+        this.hasCustomServerOverride = true;
+        this.customServerHost = (host == null || host.trim().isEmpty()) ? "127.0.0.1" : host.trim();
+        this.customTcpPort = (tcpPort > 0 && tcpPort <= 65535) ? tcpPort : 5000;
+        this.customUdpPublicHost = (udpHost == null) ? "" : udpHost.trim();
+        this.customUdpPublicPort = (udpPort >= 0 && udpPort <= 65535) ? udpPort : 0;
+        reconnectOnlineLobby();
+    }
+
     public void sendLobbyCommand(String cmd) {
         tcpClient.sendLine(cmd);
+    }
+
+    // ---- Perintah lobby utama / room (mode online --rooms) ----
+    public void createRoom() {
+        tcpClient.sendLine(Protocol.ROOMCREATE);
+    }
+
+    public void joinRoom(String code) {
+        tcpClient.sendLine(Protocol.ROOMJOIN + " " + code);
+    }
+
+    public void leaveRoom() {
+        tcpClient.sendLine(Protocol.ROOMLEAVE);
+    }
+
+    public void invitePlayer(int playerId) {
+        tcpClient.sendLine(Protocol.INVITE + " " + playerId);
+    }
+
+    // ---- Perintah manajemen Bot di dalam Room (khusus ketua room) ----
+    public void addBot(Team team) {
+        tcpClient.sendLine(Protocol.ADDBOT + " " + team.name());
+    }
+
+    public void removeBot(int botId) {
+        tcpClient.sendLine(Protocol.REMOVEBOT + " " + botId);
+    }
+
+    public void autoBalanceBots() {
+        tcpClient.sendLine(Protocol.AUTOBOT);
     }
 
     public void sendSurrenderVote(boolean active) {
@@ -296,6 +379,8 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
         tcpClient.disconnect();
         myPlayerId = -1;
         amIRoomLeader = false;
+        currentRoomCode = null;
+        serverRoomsMode = false;
     }
 
     private void shutdownActiveSession() {
@@ -346,11 +431,25 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                     myUdpToken = Integer.parseInt(parts[2]);
                     amIRoomLeader = (parts.length >= 4 && "1".equals(parts[3]));
                     serverUdpPort = (parts.length >= 5) ? Integer.parseInt(parts[4]) : config.udpPort;
+                    serverRoomsMode = parts.length >= 6 && Protocol.MODE_ROOMS.equals(parts[5]);
 
-                    udpClient.start(activeServerHost, serverUdpPort, myUdpToken);
+                    // Lewat tunnel (playit.gg) port UDP publik berbeda dari port lokal server
+                    String udpHost = activeServerHost;
+                    int udpPort = serverUdpPort;
+                    if (sessionMode == SessionMode.ONLINE && udpPublicPort > 0) {
+                        udpPort = udpPublicPort;
+                        if (udpPublicHost != null && !udpPublicHost.isEmpty()) udpHost = udpPublicHost;
+                    }
+                    udpClient.start(udpHost, udpPort, myUdpToken);
                     tcpClient.sendLine(Protocol.UDPPORT + " " + udpClient.getLocalPort());
 
-                    if (sessionMode == SessionMode.ONLINE) {
+                    if (sessionMode == SessionMode.ONLINE && serverRoomsMode) {
+                        onlineLobbyPanel.setOnlineState(true, false,
+                                "Terhubung — Buat room atau gabung pakai kode dari temanmu");
+                        onlineLobbyPanel.setRoomsMode(true);
+                        onlineLobbyPanel.updateOnlineList("", myPlayerId);
+                    } else if (sessionMode == SessionMode.ONLINE) {
+                        onlineLobbyPanel.setRoomsMode(false);
                         onlineLobbyPanel.setOnlineState(
                                 true,
                                 amIRoomLeader,
@@ -364,7 +463,12 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                 case Protocol.LOBBY: {
                     String payload = line.length() > 6 ? line.substring(6).trim() : "";
                     parseLobbyNamesAndLeader(payload);
-                    if (sessionMode == SessionMode.ONLINE) {
+                    if (sessionMode == SessionMode.ONLINE && serverRoomsMode) {
+                        if (currentRoomCode != null) {
+                            onlineLobbyPanel.showRoom(currentRoomCode, amIRoomLeader);
+                            onlineLobbyPanel.updateRoster(payload, myPlayerId);
+                        }
+                    } else if (sessionMode == SessionMode.ONLINE) {
                         onlineLobbyPanel.setOnlineState(
                                 true,
                                 amIRoomLeader,
@@ -373,6 +477,59 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                                         : "Terhubung — Pilih tim dan tekan SIAP BERMAIN"
                         );
                         onlineLobbyPanel.updateRoster(payload, myPlayerId);
+                    }
+                    break;
+                }
+                case Protocol.ROOM: {
+                    if (sessionMode != SessionMode.ONLINE || parts.length < 2) break;
+                    if ("-".equals(parts[1])) {
+                        currentRoomCode = null;
+                        amIRoomLeader = false;
+                        onlineLobbyPanel.showMainLobby();
+                        onlineLobbyPanel.clearChat();
+                    } else {
+                        currentRoomCode = parts[1];
+                        amIRoomLeader = parts.length >= 3 && "1".equals(parts[2]);
+                        onlineLobbyPanel.clearChat();
+                        onlineLobbyPanel.showRoom(currentRoomCode, amIRoomLeader);
+                    }
+                    break;
+                }
+                case Protocol.ONLINE: {
+                    String payload = line.length() > 7 ? line.substring(7).trim() : "";
+                    onlineLobbyPanel.updateOnlineList(payload, myPlayerId);
+                    break;
+                }
+                case Protocol.INVITEFROM: {
+                    if (sessionMode != SessionMode.ONLINE || parts.length < 4) break;
+                    String fromId = parts[1];
+                    String fromName = parts[2];
+                    String code = parts[3];
+                    if (onlineLobbyPanel.isInRoom()) {
+                        tcpClient.sendLine(Protocol.INVITEDECLINE + " " + fromId);
+                        break;
+                    }
+                    int choice = JOptionPane.showOptionDialog(
+                            this,
+                            fromName + " mengajak kamu main di room " + code + ".",
+                            "Undangan Bermain",
+                            JOptionPane.YES_NO_OPTION,
+                            JOptionPane.QUESTION_MESSAGE,
+                            null,
+                            new String[]{"Terima", "Tolak"},
+                            "Terima"
+                    );
+                    if (choice == JOptionPane.YES_OPTION) {
+                        tcpClient.sendLine(Protocol.ROOMJOIN + " " + code);
+                    } else {
+                        tcpClient.sendLine(Protocol.INVITEDECLINE + " " + fromId);
+                    }
+                    break;
+                }
+                case Protocol.INFO: {
+                    String humanMsg = line.length() > 5 ? line.substring(5).replace('_', ' ') : "";
+                    if (sessionMode == SessionMode.ONLINE) {
+                        onlineLobbyPanel.appendChatMessage("Info: " + humanMsg);
                     }
                     break;
                 }

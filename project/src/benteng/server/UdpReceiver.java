@@ -41,20 +41,24 @@ public class UdpReceiver extends Thread {
                     continue;
                 }
 
-                Player pl = server.getRegistry().findPlayerByToken(pkt.token);
-                if (pl == null) continue; // Token tidak dikenal -> abaikan
+                ClientHandler owner = server.getRegistry().findHandlerByToken(pkt.token);
+                if (owner == null || owner.getPlayer() == null) continue; // Token tidak dikenal -> abaikan
+                Player pl = owner.getPlayer();
 
-                // Perbarui alamat UDP pengirim dari paket aktual
+                // Perbarui alamat UDP pengirim dari paket aktual. Ini yang membuat UDP tetap
+                // jalan lewat NAT/tunnel (playit.gg): alamat yang dilihat server adalah alamat
+                // publik/tunnel, bukan IP lokal yang dilaporkan klien lewat UDPPORT.
                 pl.udpAddr = new InetSocketAddress(inPacket.getAddress(), inPacket.getPort());
 
-                if (pkt.type == PacketCodec.TYPE_INPUT && pkt.seq > pl.lastInputSeq) {
+                // Input gerak hanya diteruskan ke antrean room milik pemain itu sendiri
+                Room room = owner.getRoom();
+                if (room != null && pkt.type == PacketCodec.TYPE_INPUT && pkt.seq > pl.lastInputSeq) {
                     pl.lastInputSeq = pkt.seq;
-                    server.getInputQueue().add(
+                    room.getInputQueue().add(
                             InputQueue.Command.move(pl.id, pkt.dirX, pkt.dirY, pkt.sprintHeld)
                     );
-                } else if (pkt.type == PacketCodec.TYPE_HELLO && !server.isMatchInProgress()) {
-                    // Saat masih di lobby, balas ack ringan jika diperlukan, atau saat game berjalan snapshot langsung mengalir
                 }
+                // TYPE_HELLO cukup memperbarui alamat UDP di atas (ack manual Modul 6)
             } catch (IOException e) {
                 if (server.isRunning()) {
                     server.logServer("UdpReceiver berhenti: " + e.getMessage());

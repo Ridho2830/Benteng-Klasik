@@ -34,6 +34,7 @@ public class Player {
     // Metadata jaringan & lobby
     public boolean ready = false;
     public boolean connected = true;
+    public boolean isBot = false;
     public int udpToken;
     public int lastInputSeq = -1;
     public long lastUdpTimeMs = 0L;

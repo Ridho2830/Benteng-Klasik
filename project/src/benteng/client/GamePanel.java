@@ -24,8 +24,11 @@ import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.swing.BorderFactory;
@@ -66,6 +69,20 @@ public final class GamePanel extends JPanel {
 
     private final Map<Integer, String> playerNames = new ConcurrentHashMap<>();
     private final List<String> eventFeed = new CopyOnWriteArrayList<>();
+
+    // Penghalusan posisi render antarsnapshot (dengan snap instan saat teleportasi / baru muncul dari semak)
+    private static final float TELEPORT_SNAP_DIST = 65.0f;
+    private static final class RenderPos {
+        float x, y;
+        Status status;
+        RenderPos(float x, float y, Status status) {
+            this.x = x;
+            this.y = y;
+            this.status = status;
+        }
+    }
+    private final Map<Integer, RenderPos> smoothedPositions = new HashMap<>();
+    private long lastPaintNanos = 0L;
 
     private final JButton surrenderBtn;
     private final JButton leaveBtn;
@@ -184,6 +201,8 @@ public final class GamePanel extends JPanel {
             this.playerNames.putAll(knownNames);
         }
         this.eventFeed.clear();
+        this.smoothedPositions.clear();
+        this.lastPaintNanos = System.nanoTime();
         pushFeed("WASD / Panah: Gerak   |   Tahan SHIFT / SPASI: Sprint   |   ENTER: Chat");
 
         inputState.resetAll();
@@ -192,6 +211,7 @@ public final class GamePanel extends JPanel {
 
     public void stopRendering() {
         renderTimer.stop();
+        smoothedPositions.clear();
         inputState.resetAll();
     }
 
@@ -330,10 +350,40 @@ public final class GamePanel extends JPanel {
         }
 
         if (snap != null) {
+            long nowNs = System.nanoTime();
+            double dtSec = (lastPaintNanos == 0L) ? (1.0 / 60.0)
+                    : Math.max(0.001, Math.min(0.05, (nowNs - lastPaintNanos) / 1_000_000_000.0));
+            lastPaintNanos = nowNs;
+            float alpha = 1.0f - (float) Math.exp(-26.0 * dtSec);
+
+            Set<Integer> visibleIds = new HashSet<>(snap.players.size() * 2);
+            for (Snapshot.PlayerView pv : snap.players) {
+                int pid = pv.id & 0xFF;
+                visibleIds.add(pid);
+                Status st = pv.getStatus();
+                RenderPos rp = smoothedPositions.get(pid);
+                if (rp == null || st == Status.TAHANAN && rp.status != Status.TAHANAN
+                        || Math.hypot(pv.x - rp.x, pv.y - rp.y) > TELEPORT_SNAP_DIST) {
+                    smoothedPositions.put(pid, new RenderPos(pv.x, pv.y, st));
+                } else {
+                    rp.x += (pv.x - rp.x) * alpha;
+                    rp.y += (pv.y - rp.y) * alpha;
+                    rp.status = st;
+                }
+            }
+            // Hapus pemain yang sedang tersembunyi di semak agar saat muncul lagi langsung snap (tanpa jejak palsu)
+            smoothedPositions.keySet().retainAll(visibleIds);
+
             List<Snapshot.PlayerView> sorted = new ArrayList<>(snap.players);
-            sorted.sort(Comparator.comparingDouble(p -> p.y));
+            sorted.sort(Comparator.comparingDouble(p -> {
+                RenderPos rp = smoothedPositions.get(p.id & 0xFF);
+                return rp != null ? rp.y : p.y;
+            }));
             for (Snapshot.PlayerView pv : sorted) {
-                drawPlayer(g2, pv, snap.tick, px);
+                RenderPos rp = smoothedPositions.get(pv.id & 0xFF);
+                float rx = rp != null ? rp.x : pv.x;
+                float ry = rp != null ? rp.y : pv.y;
+                drawPlayer(g2, pv, rx, ry, snap.tick, px);
             }
         }
 
@@ -478,7 +528,7 @@ public final class GamePanel extends JPanel {
         }
     }
 
-    private void drawPlayer(Graphics2D g2, Snapshot.PlayerView pv, int tick, boolean px) {
+    private void drawPlayer(Graphics2D g2, Snapshot.PlayerView pv, float drawX, float drawY, int tick, boolean px) {
         Team team = pv.getTeam();
         Status st = pv.getStatus();
         int pid = pv.id & 0xFF;
@@ -494,24 +544,24 @@ public final class GamePanel extends JPanel {
         if (isMe) {
             g2.setColor(new Color(250, 204, 21, 190));
             g2.setStroke(new BasicStroke(2.2f));
-            g2.draw(new Ellipse2D.Float(pv.x - r - 4, pv.y - r - 4, (r + 4) * 2, (r + 4) * 2));
+            g2.draw(new Ellipse2D.Float(drawX - r - 4, drawY - r - 4, (r + 4) * 2, (r + 4) * 2));
         }
 
         if (pv.sprinting) {
             g2.setColor(new Color(255, 255, 255, 130));
             g2.setStroke(new BasicStroke(2f));
-            g2.draw(new Ellipse2D.Float(pv.x - r - 2, pv.y - r - 2, (r + 2) * 2, (r + 2) * 2));
+            g2.draw(new Ellipse2D.Float(drawX - r - 2, drawY - r - 2, (r + 2) * 2, (r + 2) * 2));
         }
 
         if (sprite != null) {
             Graphics2D sg = (Graphics2D) g2.create();
             sg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
             int size = Math.round(r * 3.1f);
-            sg.drawImage(sprite, Math.round(pv.x - size / 2.0f), Math.round(pv.y - size * 0.68f), size, size, null);
+            sg.drawImage(sprite, Math.round(drawX - size / 2.0f), Math.round(drawY - size * 0.68f), size, size, null);
             sg.dispose();
         } else {
             g2.setColor(team == Team.Z ? new Color(37, 99, 235) : new Color(220, 38, 38));
-            g2.fill(new Ellipse2D.Float(pv.x - r, pv.y - r, r * 2, r * 2));
+            g2.fill(new Ellipse2D.Float(drawX - r, drawY - r, r * 2, r * 2));
         }
 
         int num = pv.number & 0xFF;
@@ -522,8 +572,8 @@ public final class GamePanel extends JPanel {
                 : ((st == Status.TAHANAN || st == Status.MANTAN) ? new Color(71, 85, 105)
                         : (team == Team.Z ? new Color(29, 78, 216) : new Color(185, 28, 28)));
 
-        int bx = Math.round(pv.x) - 15;
-        int by = Math.round(pv.y - r - 27);
+        int bx = Math.round(drawX) - 15;
+        int by = Math.round(drawY - r - 27);
         g2.setColor(badgeBg);
         g2.fillRoundRect(bx, by, 30, 16, 8, 8);
         g2.setColor(num == 0 ? new Color(254, 240, 138) : Color.WHITE);
@@ -533,13 +583,13 @@ public final class GamePanel extends JPanel {
         g2.setColor(Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 11));
         FontMetrics fm = g2.getFontMetrics();
-        g2.drawString(numLabel, Math.round(pv.x - fm.stringWidth(numLabel) / 2.0f), by + 12);
+        g2.drawString(numLabel, Math.round(drawX - fm.stringWidth(numLabel) / 2.0f), by + 12);
 
         // Stamina bar mini hanya untuk anggota tim sendiri (MVP 1.1 Bagian 15.5)
         if (pv.staminaTenths >= 0) {
             double stam = Math.max(0.0, Math.min(100.0, pv.staminaTenths / 10.0));
             int sw = 30;
-            int sx = Math.round(pv.x) - sw / 2;
+            int sx = Math.round(drawX) - sw / 2;
             int sy = by - 6;
             g2.setColor(new Color(15, 23, 42, 200));
             g2.fillRect(sx, sy, sw, 4);
@@ -553,9 +603,9 @@ public final class GamePanel extends JPanel {
         g2.setFont(new Font("SansSerif", Font.BOLD, 10));
         int nw = g2.getFontMetrics().stringWidth(pname);
         g2.setColor(new Color(15, 23, 42, 190));
-        g2.drawString(pname, Math.round(pv.x - nw / 2.0f) + 1, Math.round(pv.y + r + 13));
+        g2.drawString(pname, Math.round(drawX - nw / 2.0f) + 1, Math.round(drawY + r + 13));
         g2.setColor(isMe ? new Color(253, 224, 71) : new Color(241, 245, 249));
-        g2.drawString(pname, Math.round(pv.x - nw / 2.0f), Math.round(pv.y + r + 12));
+        g2.drawString(pname, Math.round(drawX - nw / 2.0f), Math.round(drawY + r + 12));
     }
 
     private void drawDebugHitboxes(Graphics2D g2, Circle fZ, Circle fX, Circle rZ, Circle rX, Snapshot snap) {
