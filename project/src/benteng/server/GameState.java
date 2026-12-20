@@ -8,6 +8,7 @@ import benteng.common.Player;
 import benteng.common.Rect;
 import benteng.common.Status;
 import benteng.common.Team;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -83,6 +84,7 @@ public class GameState {
      * - Semua bebas, Pemain Benteng, nomor 0, stamina 100, diam.
      * - Posisi awal berbeda, tidak bertumpuk, tidak di dalam objek benteng, seluruhnya menyentuh benteng sendiri.
      * - Penjara kosong, tangkapan 0, daftar pemain luar kosong, suara menyerah tidak aktif.
+     * Siapkan roster, geometri, penomoran, posisi awal, serta penghitung pertandingan.
      */
     public void initializeMatch() {
         List<Player> teamZList = new ArrayList<>();
@@ -160,7 +162,10 @@ public class GameState {
                 Circle c = new Circle(cx, cy, r);
                 boolean hitsWall = false;
                 for (Rect wall : walls) {
-                    if (wall.touchesCircle(c, 0.5f)) { hitsWall = true; break; }
+                    if (wall.touchesCircle(c, 0.5f)) {
+                        hitsWall = true;
+                        break;
+                    }
                 }
                 if (!hitsWall) slots.add(new float[]{cx, cy});
             }

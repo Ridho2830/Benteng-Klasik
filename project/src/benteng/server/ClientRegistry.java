@@ -2,6 +2,7 @@ package benteng.server;
 
 import benteng.common.Player;
 import benteng.common.Team;
+
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
@@ -50,6 +51,7 @@ public class ClientRegistry {
         }
     }
 
+    // Token membedakan pemain pada jalur UDP. Method ini dipanggil saat kunci registry dipegang.
     private int generateUniqueTokenLocked() {
         while (true) {
             int candidate = tokenRng.nextInt();
@@ -101,6 +103,7 @@ public class ClientRegistry {
         return h == null ? null : h.getPlayer();
     }
 
+    // Salin daftar handler agar dapat digunakan setelah kunci registry dilepas.
     public List<ClientHandler> snapshotHandlers() {
         synchronized (registryLock) {
             return new ArrayList<>(handlers);

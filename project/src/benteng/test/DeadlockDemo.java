@@ -16,9 +16,7 @@ public class DeadlockDemo {
     public static void main(String[] args) throws InterruptedException {
         System.out.println("=== DEMO MODUL 4: DEADLOCK & URUTAN PENGUNCIAN KONSISTEN ===");
 
-        // ---------------------------------------------------------------------
         // BAGIAN 1: VERSI SALAH (Urutan kunci terbalik -> Deadlock!)
-        // ---------------------------------------------------------------------
         final Object badLobbyLock = new Object();
         final Object badRegistryLock = new Object();
         CountDownLatch bothAcquiredFirst = new CountDownLatch(2);
@@ -61,9 +59,7 @@ public class DeadlockDemo {
             throw new AssertionError("Deadlock seharusnya terjadi pada urutan kunci terbalik!");
         }
 
-        // ---------------------------------------------------------------------
         // BAGIAN 2: VERSI PERBAIKAN (Urutan tetap: 1) lobbyLock -> 2) registryLock -> 3) inputLock)
-        // ---------------------------------------------------------------------
         final Object lobbyLock = new Object();
         final Object registryLock = new Object();
         final Object inputLock = new Object();

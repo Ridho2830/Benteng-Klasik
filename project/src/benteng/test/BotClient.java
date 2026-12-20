@@ -12,6 +12,7 @@ import benteng.common.Snapshot;
 import benteng.common.Status;
 import benteng.common.Team;
 import benteng.io.MapLoader;
+
 import java.util.Random;
 
 /**
@@ -37,6 +38,7 @@ public final class BotClient implements Runnable, TcpClient.Listener {
     private volatile int serverUdpPort = 5001;
     private volatile Team myTeam;
     private volatile MapData map;
+    private String pendingMap;
     private volatile int teamSize = 3;
     private volatile int numberT = 7;
 
@@ -52,6 +54,7 @@ public final class BotClient implements Runnable, TcpClient.Listener {
         this.udp = new UdpClient(input, 30);
     }
 
+    // Jalankan bot tanpa antarmuka pada thread terpisah agar TCP dan UDP tetap aktif.
     public void startAsync() {
         aiThread = new Thread(this, "BotClient-" + botName);
         aiThread.setDaemon(true);
@@ -82,6 +85,7 @@ public final class BotClient implements Runnable, TcpClient.Listener {
         }
     }
 
+    // Tangani tahap WELCOME, konfigurasi, dan START seperti klien pemain.
     @Override
     public void onTcpLine(String line) {
         String[] p = line.split("\\s+", 3);
@@ -113,30 +117,35 @@ public final class BotClient implements Runnable, TcpClient.Listener {
                     break;
                 }
                 case Protocol.MAPSYNC: {
-                    if (p.length >= 2) {
-                        String compact = line.substring(Protocol.MAPSYNC.length()).trim();
-                        map = MapLoader.decodeCompact(compact, config);
-                    }
+                    map = null;
+                    pendingMap = line.substring(Protocol.MAPSYNC.length()).trim();
                     break;
                 }
                 case Protocol.CONFIG: {
                     String[] c = line.split("\\s+");
-                    if (c.length >= 6) numberT = Integer.parseInt(c[5]);
-                    if (c.length >= 7) teamSize = Integer.parseInt(c[6]);
+                    Protocol.readDisplayConfig(c, config);
+                    numberT = Integer.parseInt(c[5]);
+                    teamSize = Integer.parseInt(c[6]);
+                    map = MapLoader.decodeCompact(pendingMap, config);
+                    pendingMap = null;
                     break;
                 }
                 case Protocol.START: {
-                    udp.resetSnapshotsForNewMatch();
+                    if (map == null) throw new IllegalStateException("Peta tidak diterima");
+                    udp.resetSnapshotsForNewMatch(Integer.parseInt(p[2]));
                     break;
                 }
                 case Protocol.END: {
+                    map = null;
                     input.resetAll();
                     break;
                 }
                 default:
                     break;
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            System.err.println("Sesi bot gagal: " + e.getMessage());
+            stopBot();
         }
     }
 
@@ -243,6 +252,7 @@ public final class BotClient implements Runnable, TcpClient.Listener {
             float laneOffset = ((myId % 3) - 1) * 210.0f;
             targetX = enemyFort.cx;
             targetY = Math.max(80, Math.min(m.height - 80, enemyFort.cy + laneOffset));
+            if (Math.abs(enemyFort.cx - me.x) < 120) targetY = enemyFort.cy;
             double distToGoal = Math.hypot(enemyFort.cx - me.x, enemyFort.cy - me.y);
             wantSprint = (distToGoal < 360 && myStamina >= 20);
         }

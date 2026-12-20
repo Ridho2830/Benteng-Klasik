@@ -1,6 +1,7 @@
 package benteng.client;
 
 import benteng.common.Team;
+
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Component;
@@ -17,6 +18,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
+
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -38,6 +40,7 @@ public final class MainMenuPanel extends JPanel {
     private final Timer bgAnimTimer;
     private int animTick = 0;
 
+    // Siapkan navigasi menu dan animasi latar.
     public MainMenuPanel(GameClient client) {
         setLayout(new GridBagLayout());
         setBackground(new Color(18, 34, 24));

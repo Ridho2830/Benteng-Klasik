@@ -17,6 +17,7 @@ public final class TimeBroadcaster extends Thread {
         this.server = server;
     }
 
+    // Baca penghitung atomik tiap room untuk mengirim waktu dan skor melalui TCP.
     @Override
     public void run() {
         while (server.isRunning() && !isInterrupted()) {

@@ -6,6 +6,7 @@ import benteng.common.MoveState;
 import benteng.common.Player;
 import benteng.common.Snapshot;
 import benteng.common.Team;
+
 import java.util.List;
 
 /**
@@ -116,6 +117,7 @@ public class BushVisibility {
      * Membangun Snapshot terfilter untuk satu tim (Bagian 15.5 MVP 1.1 & D5 Rancangan Teknis):
      * - Lawan yang tersembunyi tidak dimasukkan ke paket sama sekali.
      * - Stamina lawan diisi -1 (tidak dikirim ke klien lawan).
+     * Buat data yang boleh diterima tim ini, termasuk penyaringan lawan yang tersembunyi.
      */
     public Snapshot buildSnapshotForTeam(GameState state, Team viewerTeam, int snapSeq, int tick) {
         Snapshot snap = new Snapshot();

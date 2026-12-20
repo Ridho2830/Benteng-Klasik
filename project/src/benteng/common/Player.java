@@ -33,12 +33,13 @@ public class Player {
 
     // Metadata jaringan & lobby
     public boolean ready = false;
-    public boolean connected = true;
+    // Status ini juga dibaca oleh game loop setelah thread TCP menangani pemain yang putus.
+    public volatile boolean connected = true;
     public boolean isBot = false;
     public int udpToken;
     public int lastInputSeq = -1;
     public long lastUdpTimeMs = 0L;
-    public InetSocketAddress udpAddr;
+    public volatile InetSocketAddress udpAddr;
 
     public Player(int id, String name, Team team) {
         this.id = id;

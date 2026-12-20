@@ -8,6 +8,7 @@ public enum Team {
     Z,
     X;
 
+    // Pilih tim lawan dengan menukar Z dan X.
     public Team opposite() {
         return this == Z ? X : Z;
     }

@@ -7,6 +7,7 @@ import benteng.common.Player;
 import benteng.common.Rect;
 import benteng.common.Status;
 import benteng.common.Team;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
@@ -39,6 +40,7 @@ public final class ServerBotAI {
         return false;
     }
 
+    // Masukkan keputusan bot ke InputQueue agar diproses melalui aturan yang sama dengan pemain manusia.
     public void update(long tick, InputQueue queue) {
         syncCooperativeSurrender(queue);
         if (tick % DECISION_INTERVAL_TICKS != 0) {
@@ -197,6 +199,8 @@ public final class ServerBotAI {
             float laneOffset = ((me.id % 3) - 1) * 210.0f;
             targetX = enemyFort.cx;
             targetY = Math.max(80, Math.min(m.height - 80, enemyFort.cy + laneOffset));
+            // Jalur samping hanya untuk mendekati benteng.
+            if (Math.abs(enemyFort.cx - me.x) < 120) targetY = enemyFort.cy;
             double distToGoal = Math.hypot(enemyFort.cx - me.x, enemyFort.cy - me.y);
             wantSprint = (distToGoal < 360 && me.stamina >= 20);
         }

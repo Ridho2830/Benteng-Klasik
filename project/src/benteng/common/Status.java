@@ -9,6 +9,7 @@ public enum Status {
     MANTAN,    // Nomor T: baru bebas dari penjara, belum menyentuh benteng sendiri
     TAHANAN;   // Nomor T: terkurung di penjara lawan
 
+    // Pemain bebas mencakup seluruh status selain TAHANAN.
     public boolean isFree() {
         return this != TAHANAN;
     }

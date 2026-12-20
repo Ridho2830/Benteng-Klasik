@@ -5,6 +5,7 @@ import benteng.common.GameConfig;
 import benteng.common.MapData;
 import benteng.common.Rect;
 import benteng.common.Team;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
@@ -39,6 +40,7 @@ public final class MapLoader {
         return f;
     }
 
+    // Pakai parser map yang sama untuk teks lokal dan data arena dari jaringan.
     public static MapData parseFromText(String text, GameConfig cfg) throws IOException {
         try (BufferedReader br = new BufferedReader(new StringReader(text))) {
             MapData map = parseReader(br);
@@ -224,19 +226,20 @@ public final class MapLoader {
 
     /**
      * Mengemas MapData menjadi satu baris teks (dipakai pada pesan TCP MAPSYNC & header Replay).
+     * Gabungkan baris map dalam satu pesan MAPSYNC karena TCP membaca pesan per baris.
      */
     public static String encodeCompact(MapData m) {
         StringBuilder sb = new StringBuilder();
         sb.append("NAME ").append(m.name).append("|");
         sb.append("SIZE ").append(m.width).append(" ").append(m.height).append("|");
         sb.append("FORTRESS Z ").append(m.baseFortressZ.cx).append(" ").append(m.baseFortressZ.cy)
-          .append(" ").append(m.baseFortressZ.r).append(" ").append(m.regenExtraZ).append("|");
+            .append(" ").append(m.baseFortressZ.r).append(" ").append(m.regenExtraZ).append("|");
         sb.append("FORTRESS X ").append(m.baseFortressX.cx).append(" ").append(m.baseFortressX.cy)
-          .append(" ").append(m.baseFortressX.r).append(" ").append(m.regenExtraX).append("|");
+            .append(" ").append(m.baseFortressX.r).append(" ").append(m.regenExtraX).append("|");
         sb.append("PRISON Z ").append(m.basePrisonZ.x).append(" ").append(m.basePrisonZ.y)
-          .append(" ").append(m.basePrisonZ.w).append(" ").append(m.basePrisonZ.h).append("|");
+            .append(" ").append(m.basePrisonZ.w).append(" ").append(m.basePrisonZ.h).append("|");
         sb.append("PRISON X ").append(m.basePrisonX.x).append(" ").append(m.basePrisonX.y)
-          .append(" ").append(m.basePrisonX.w).append(" ").append(m.basePrisonX.h);
+            .append(" ").append(m.basePrisonX.w).append(" ").append(m.basePrisonX.h);
         for (Rect b : m.rawBushes) {
             sb.append("|BUSH ").append(b.x).append(" ").append(b.y).append(" ").append(b.w).append(" ").append(b.h);
         }

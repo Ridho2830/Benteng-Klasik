@@ -1,6 +1,7 @@
 package benteng.server;
 
 import benteng.common.Team;
+
 import java.util.HashSet;
 import java.util.Set;
 
@@ -30,6 +31,7 @@ public final class SurrenderVote {
     /**
      * Mengubah status suara menyerah seorang pemain (active=true memilih menyerah,
      * active=false membatalkan suara). Mengembalikan true jika tim mencapai ambang.
+     * Set menyimpan ID unik. Kunci yang sama melindungi perubahan dan pembacaan suara.
      */
     public synchronized boolean setVote(Team team, int playerId, boolean active) {
         Set<Integer> set = setFor(team);

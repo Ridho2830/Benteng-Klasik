@@ -9,6 +9,7 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 /**
  * Modul 1 (Stream I/O): Menyimpan ringkasan hasil akhir pertandingan ke results/results.csv
@@ -30,6 +31,7 @@ public final class ResultStore {
         return new File(dir, "results.csv");
     }
 
+    // Sinkronisasi mencegah dua room menulis hasil pertandingan ke CSV secara bersamaan.
     public static synchronized void appendResult(
             File csvFile,
             String mapName,
@@ -52,7 +54,8 @@ public final class ResultStore {
             if (writeHeader) {
                 pw.println(HEADER);
             }
-            pw.printf("%s,%s,%d,%d,%s,%s,%d,%d,%.2f%n",
+            // Format durasi dengan titik desimal agar jumlah kolom CSV tetap sembilan.
+            pw.printf(Locale.ROOT, "%s,%s,%d,%d,%s,%s,%d,%d,%.2f%n",
                     LocalDateTime.now().format(TS_FMT),
                     sanitizeCsv(mapName),
                     modeSeconds,
@@ -62,7 +65,7 @@ public final class ResultStore {
                     scoreZ,
                     scoreX,
                     durationSeconds);
-            pw.flush();
+            if (pw.checkError()) throw new IOException("Gagal menulis hasil ke " + csvFile);
         }
     }
 

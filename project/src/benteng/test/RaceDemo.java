@@ -2,6 +2,7 @@ package benteng.test;
 
 import benteng.common.Team;
 import benteng.server.SurrenderVote;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;

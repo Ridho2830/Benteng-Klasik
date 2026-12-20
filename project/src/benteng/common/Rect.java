@@ -29,6 +29,7 @@ public class Rect {
         return (dx * dx + dy * dy) <= (limit * limit);
     }
 
+    // Pastikan seluruh hitbox pemain berada di dalam area, termasuk radiusnya.
     public boolean containsCircleFully(Circle c, float eps) {
         return (c.cx - c.r >= x - eps)
                 && (c.cx + c.r <= x + w + eps)

@@ -7,6 +7,7 @@ import benteng.common.Rect;
 import benteng.common.Snapshot;
 import benteng.common.Status;
 import benteng.common.Team;
+
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JOptionPane;
@@ -230,6 +232,7 @@ public final class GamePanel extends JPanel {
         openHintBtn.setBounds(w - 94, h - 36, 80, 26);
     }
 
+    // Siapkan data arena dan HUD dari server, lalu mulai timer render Swing.
     public void startLiveMatch(
             MapData map,
             UdpClient udp,
@@ -333,6 +336,7 @@ public final class GamePanel extends JPanel {
         requestFocusInWindow();
     }
 
+    // Gambar snapshot terakhir dari UDP. Aturan pertandingan dihitung oleh server.
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
@@ -367,8 +371,12 @@ public final class GamePanel extends JPanel {
 
         // Indikator loading rapi saat menyiapkan pertandingan atau menunggu snapshot UDP pertama
         String activeLoad = loadingOverlayMessage;
-        if (activeLoad == null && snap == null && map != null) {
-            activeLoad = "Memuat arena & posisi pemain";
+        if (activeLoad == null && map != null && renderTimer.isRunning()) {
+            if (udpClient != null && udpClient.getMillisSinceLastSnapshot() >= 5000L) {
+                activeLoad = "UDP terputus. Cek jaringan atau klik Keluar";
+            } else if (snap == null) {
+                activeLoad = "Memuat arena & posisi pemain";
+            }
         }
         if (activeLoad != null) {
             drawLoadingOverlay(g2, activeLoad);
@@ -383,7 +391,7 @@ public final class GamePanel extends JPanel {
         g2.setColor(new Color(8, 15, 12, 175));
         g2.fillRect(0, HUD_HEIGHT, w, Math.max(0, h - HUD_HEIGHT));
 
-        int cw = 360;
+        int cw = Math.min(w - 20, 460);
         int ch = 92;
         int cx = (w - cw) / 2;
         int cy = HUD_HEIGHT + (h - HUD_HEIGHT - ch) / 2;
@@ -422,6 +430,7 @@ public final class GamePanel extends JPanel {
         g2.fillRoundRect(segX, by, segW, 10, 6, 6);
     }
 
+    // Penggambaran arena dan objek peta.
     private void renderFullArena(Graphics2D g2, MapData map, Snapshot snap) {
         boolean px = AssetManager.usePixelArt();
 
@@ -708,7 +717,7 @@ public final class GamePanel extends JPanel {
 
         // Stamina bar mini hanya untuk anggota tim sendiri (MVP 1.1 Bagian 15.5)
         if (pv.staminaTenths >= 0) {
-            double stam = Math.max(0.0, Math.min(100.0, pv.staminaTenths / 10.0));
+            double stam = Math.max(0.0, Math.min(config.staminaMax, pv.staminaTenths / 10.0));
             int sw = 30;
             int sx = Math.round(drawX) - sw / 2;
             int sy = by - 6;
@@ -717,7 +726,7 @@ public final class GamePanel extends JPanel {
             Color sCol = (stam < config.sprintMinStart) ? new Color(239, 68, 68)
                     : (pv.sprinting ? new Color(250, 204, 21) : new Color(74, 222, 128));
             g2.setColor(sCol);
-            g2.fillRect(sx, sy, (int) Math.round((stam / 100.0) * sw), 4);
+            g2.fillRect(sx, sy, (int) Math.round((stam / config.staminaMax) * sw), 4);
         }
 
         String pname = playerNames.getOrDefault(pid, "P" + pid);
@@ -746,6 +755,7 @@ public final class GamePanel extends JPanel {
         }
     }
 
+    // Penggambaran HUD, skor, dan waktu pertandingan.
     private void drawCleanScoreboardHeader(Graphics2D g2, Snapshot snap) {
         int w = getWidth();
         g2.setColor(new Color(16, 26, 20));
@@ -830,18 +840,18 @@ public final class GamePanel extends JPanel {
                     g2.setColor(num == 0 ? new Color(253, 224, 71) : Color.WHITE);
                     g2.drawString(statusHint, px + 16, py + 20);
 
-                    double e = pv.staminaTenths >= 0 ? (pv.staminaTenths / 10.0) : 100.0;
+                    double e = pv.staminaTenths >= 0 ? (pv.staminaTenths / 10.0) : config.staminaMax;
                     int barW = pw - 32;
                     g2.setColor(new Color(10, 16, 22));
                     g2.fillRoundRect(px + 16, py + 28, barW, 11, 6, 6);
                     Color barCol = (e < config.sprintMinStart) ? new Color(239, 68, 68)
                             : (pv.sprinting ? new Color(250, 204, 21) : new Color(74, 222, 128));
                     g2.setColor(barCol);
-                    g2.fillRoundRect(px + 16, py + 28, (int) Math.round((e / 100.0) * barW), 11, 6, 6);
+                    g2.fillRoundRect(px + 16, py + 28, (int) Math.round((e / config.staminaMax) * barW), 11, 6, 6);
 
                     g2.setFont(new Font("SansSerif", Font.BOLD, 10));
                     g2.setColor(new Color(203, 213, 225));
-                    String eTxt = String.format("Stamina %.0f%%", e);
+                    String eTxt = String.format("Stamina %.0f%%", 100.0 * e / config.staminaMax);
                     g2.drawString(eTxt, px + pw - 16 - g2.getFontMetrics().stringWidth(eTxt), py + 20);
                     break;
                 }
@@ -851,17 +861,25 @@ public final class GamePanel extends JPanel {
         // Toast Kejadian Pertandingan / Komentar di Kiri Bawah (terpisah dari petunjuk kontrol)
         if (!eventFeed.isEmpty()) {
             int fx = 14;
+            int feedW = Math.min(330, (w - 360) / 2 - fx - 10);
             int feedH = eventFeed.size() * 17 + 12;
             int fy = h - feedH - 8;
             g2.setColor(new Color(14, 22, 26, 205));
-            g2.fillRoundRect(fx, fy, 330, feedH, 10, 10);
+            g2.fillRoundRect(fx, fy, feedW, feedH, 10, 10);
             g2.setColor(new Color(71, 85, 105, 150));
             g2.setStroke(new BasicStroke(1.2f));
-            g2.drawRoundRect(fx, fy, 330, feedH, 10, 10);
+            g2.drawRoundRect(fx, fy, feedW, feedH, 10, 10);
             g2.setFont(new Font("SansSerif", Font.PLAIN, 11));
             for (int i = 0; i < eventFeed.size(); i++) {
                 g2.setColor(i == eventFeed.size() - 1 ? new Color(254, 243, 199) : new Color(203, 213, 225));
-                g2.drawString(eventFeed.get(i), fx + 10, fy + 17 + i * 17);
+                String text = eventFeed.get(i);
+                FontMetrics fm = g2.getFontMetrics();
+                if (fm.stringWidth(text) > feedW - 20) {
+                    int end = text.length();
+                    while (end > 0 && fm.stringWidth(text.substring(0, end) + "...") > feedW - 20) end--;
+                    text = text.substring(0, end) + "...";
+                }
+                g2.drawString(text, fx + 10, fy + 17 + i * 17);
             }
         }
 

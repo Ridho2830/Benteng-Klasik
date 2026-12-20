@@ -65,6 +65,23 @@ public final class Protocol {
     public static final String REASON_SURRENDER = "SURRENDER";
     public static final String REASON_TIMEUP = "TIMEUP";
 
+    // Kirim parameter tampilan dalam urutan yang sama dengan pembaca CONFIG.
+    public static String displayConfig(GameConfig cfg) {
+        return cfg.playerRadius + " " + cfg.fortressRadiusPerPlayer + " " + cfg.regenRadiusExtra
+                + " " + cfg.prisonSizePerPlayer + " " + cfg.staminaMax + " " + cfg.sprintMinStart;
+    }
+
+    // Baca parameter yang diperlukan klien untuk menggambar arena sesuai server.
+    public static void readDisplayConfig(String[] fields, GameConfig cfg) {
+        if (fields.length != 13) throw new IllegalArgumentException("Versi CONFIG tidak sesuai");
+        cfg.playerRadius = Float.parseFloat(fields[7]);
+        cfg.fortressRadiusPerPlayer = Float.parseFloat(fields[8]);
+        cfg.regenRadiusExtra = Float.parseFloat(fields[9]);
+        cfg.prisonSizePerPlayer = Float.parseFloat(fields[10]);
+        cfg.staminaMax = Double.parseDouble(fields[11]);
+        cfg.sprintMinStart = Double.parseDouble(fields[12]);
+    }
+
     private Protocol() {
     }
 }

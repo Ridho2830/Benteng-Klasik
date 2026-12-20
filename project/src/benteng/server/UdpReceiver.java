@@ -2,6 +2,7 @@ package benteng.server;
 
 import benteng.common.PacketCodec;
 import benteng.common.Player;
+
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -52,11 +53,10 @@ public class UdpReceiver extends Thread {
 
                 // Input gerak hanya diteruskan ke antrean room milik pemain itu sendiri
                 Room room = owner.getRoom();
-                if (room != null && pkt.type == PacketCodec.TYPE_INPUT && pkt.seq > pl.lastInputSeq) {
+                // Nomor urut mencegah INPUT lama atau duplikat menggantikan input yang lebih baru.
+                if (pkt.type == PacketCodec.TYPE_INPUT && pkt.seq > pl.lastInputSeq) {
                     pl.lastInputSeq = pkt.seq;
-                    room.getInputQueue().add(
-                            InputQueue.Command.move(pl.id, pkt.dirX, pkt.dirY, pkt.sprintHeld)
-                    );
+                    if (room != null) room.queueMove(owner, pkt.dirX, pkt.dirY, pkt.sprintHeld);
                 }
                 // TYPE_HELLO cukup memperbarui alamat UDP di atas (ack manual Modul 6)
             } catch (IOException e) {

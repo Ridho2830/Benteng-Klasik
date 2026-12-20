@@ -4,6 +4,7 @@ import benteng.common.MapData;
 import benteng.common.PacketCodec;
 import benteng.common.Player;
 import benteng.common.Snapshot;
+
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
@@ -39,20 +40,25 @@ public class ReplayWriter implements AutoCloseable {
         this.replayFile = new File(dir, "replay-" + LocalDateTime.now().format(TS) + "-" + FILE_SEQ.incrementAndGet() + ".rep");
         this.out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(this.replayFile)));
 
-        // Header biner replay (urutan tulis harus sama persis dengan ReplayReader)
-        out.writeInt(MAGIC);
-        out.writeByte(FORMAT_VERSION);
-        out.writeInt(snapshotRate);
-        out.writeInt(teamSize);
-        out.writeUTF(MapLoader.encodeCompact(map));
+        try {
+            // Header biner replay (urutan tulis harus sama persis dengan ReplayReader)
+            out.writeInt(MAGIC);
+            out.writeByte(FORMAT_VERSION);
+            out.writeInt(snapshotRate);
+            out.writeInt(teamSize);
+            out.writeUTF(MapLoader.encodeCompact(map));
 
-        out.writeInt(roster.size());
-        for (Player p : roster) {
-            out.writeByte(p.id);
-            out.writeUTF(p.name);
-            out.writeByte(p.team.ordinal());
+            out.writeInt(roster.size());
+            for (Player p : roster) {
+                out.writeByte(p.id);
+                out.writeUTF(p.name);
+                out.writeByte(p.team.ordinal());
+            }
+            out.flush();
+        } catch (IOException e) {
+            out.close();
+            throw e;
         }
-        out.flush();
     }
 
     private static File defaultReplaysDir() {
@@ -67,18 +73,28 @@ public class ReplayWriter implements AutoCloseable {
         return replayFile;
     }
 
+    // Tulis penanda dan isi frame. Jika gagal, hentikan stream agar replay rusak tidak dilanjutkan.
     public synchronized void writeFrame(Snapshot fullObserverSnapshot) throws IOException {
         if (closed) return;
-        out.writeBoolean(true); // penanda ada frame berikutnya
-        PacketCodec.writeSnapshotToStream(out, fullObserverSnapshot);
+        try {
+            out.writeBoolean(true);
+            PacketCodec.writeSnapshotToStream(out, fullObserverSnapshot);
+        } catch (IOException e) {
+            closed = true;
+            out.close();
+            throw e;
+        }
     }
 
+    // Tulis penanda akhir sebelum menutup stream.
     @Override
     public synchronized void close() throws IOException {
         if (closed) return;
         closed = true;
-        out.writeBoolean(false); // penanda akhir stream (EOF terstruktur)
-        out.flush();
-        out.close();
+        try {
+            out.writeBoolean(false);
+        } finally {
+            out.close();
+        }
     }
 }

@@ -9,6 +9,7 @@ import benteng.io.ConfigLoader;
 import benteng.io.MapLoader;
 import benteng.server.GameServer;
 import benteng.server.Room;
+
 import java.awt.CardLayout;
 import java.awt.Dimension;
 import java.awt.event.WindowAdapter;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+
 import javax.swing.JFrame;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -67,6 +69,7 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
     // Server lokal tidak terlihat (ephemeral port) khusus saat pemain memilih "Play vs Bot"
     private volatile GameServer localBotServer;
     private final AtomicInteger sessionGen = new AtomicInteger(0);
+    private boolean waitingForBotStart;
 
     private volatile String activeServerHost = "127.0.0.1";
     private volatile int myPlayerId = -1;
@@ -89,7 +92,8 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
     private volatile int customUdpPublicPort = 0;
     private volatile int activeTcpPort = 5000;
 
-    private volatile MapData syncedMap;
+    private String pendingMap;
+    private MapData syncedMap;
     private volatile int matchModeTime = 180;
     private volatile int matchNumberT = 7;
     private volatile int matchTeamSize = 3;
@@ -132,9 +136,7 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
         }
     }
 
-    // =========================================================================
     // NAVIGASI 3 TOMBOL MENU UTAMA: PLAY VS BOT, PLAY ONLINE, EXIT
-    // =========================================================================
     public void showMainMenu() {
         shutdownActiveSessionAsync();
         botSetupPanel.setLoading(false, "");
@@ -160,6 +162,7 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
 
     public void reconnectOnlineLobby() {
         savedPlayerName = onlineLobbyPanel.getEnteredPlayerName();
+        sessionGen.incrementAndGet();
         shutdownNetworkOnly();
         sessionMode = SessionMode.ONLINE;
         connectOnlineSilently();
@@ -190,23 +193,25 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
         System.exit(0);
     }
 
-    // =========================================================================
     // PELUNCURAN PLAY VS BOT & PLAY ONLINE (NON-BLOCKING + LOADING FEEDBACK)
-    // =========================================================================
     public void launchBotMatch(String playerName, Team chosenTeam, int teamSize, int durationSec) {
         launchBotMatch(playerName, chosenTeam, teamSize, durationSec, false);
     }
 
+    // Persiapkan server lokal pada thread terpisah agar EDT tetap dapat menangani tampilan.
     private void launchBotMatch(String playerName, Team chosenTeam, int teamSize, int durationSec, boolean isRematch) {
         final int myGen = sessionGen.incrementAndGet();
         final GameServer oldServer = detachOldBotServer();
         shutdownNetworkOnly();
+        final int attemptId = tcpClient.prepareConnection();
+        waitingForBotStart = true;
 
         this.savedPlayerName = playerName;
         this.lastBotTeam = chosenTeam;
         this.lastBotTeamSize = teamSize;
         this.lastBotDurationSec = durationSec;
         this.sessionMode = SessionMode.VS_BOT;
+        activeServerHost = "127.0.0.1";
 
         if (isRematch) {
             gamePanel.showLoadingOverlay("Menyiapkan pertandingan baru...");
@@ -233,11 +238,10 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                 newServer = new GameServer(botServerCfg, map);
                 newServer.startServer();
 
-                if (sessionGen.get() != myGen) {
+                if (!attachBotServer(myGen, newServer)) {
                     newServer.stopServer();
                     return;
                 }
-                localBotServer = newServer;
 
                 // Tambahkan bot server-side langsung ke room bawaan (tanpa socket tambahan -> instan & bebas freeze!)
                 Room room = newServer.getDefaultRoom();
@@ -252,8 +256,8 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                 }
 
                 int localPort = newServer.getActualTcpPort();
-                activeServerHost = "127.0.0.1";
-                tcpClient.connect("127.0.0.1", localPort, playerName);
+                if (sessionGen.get() != myGen) return;
+                tcpClient.connect(attemptId, "127.0.0.1", localPort, playerName);
 
                 // Tunggu hingga WELCOME selesai diproses di EDT (myPlayerId > 0 & UDP aktif)
                 for (int i = 0; i < 100 && myPlayerId < 0; i++) {
@@ -264,8 +268,8 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                     throw new IllegalStateException("Koneksi lokal timeout saat menyiapkan pertandingan.");
                 }
 
-                tcpClient.sendLine(Protocol.TEAM + " " + chosenTeam.name());
-                tcpClient.sendLine(Protocol.READY + " 1");
+                tcpClient.sendLine(attemptId, Protocol.TEAM + " " + chosenTeam.name());
+                tcpClient.sendLine(attemptId, Protocol.READY + " 1");
 
                 // Tunggu konfirmasi server bahwa pemain manusia sudah READY & di tim yang dipilih
                 for (int attempt = 0; attempt < 60; attempt++) {
@@ -278,25 +282,24 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                 }
                 if (sessionGen.get() != myGen) return;
 
-                tcpClient.sendLine(Protocol.START);
+                tcpClient.sendLine(attemptId, Protocol.START);
             } catch (Exception ex) {
-                if (newServer != null && localBotServer == newServer) {
-                    localBotServer = null;
-                    newServer.stopServer();
-                }
+                if (newServer != null && !newServer.isRunning()) newServer.stopServer();
                 if (sessionGen.get() != myGen) return;
                 SwingUtilities.invokeLater(() -> {
-                    botSetupPanel.setLoading(false, "");
-                    gamePanel.clearLoadingOverlay();
-                    JOptionPane.showMessageDialog(this,
-                            "Gagal memulai permainan vs Bot:\n" + ex.getMessage(),
-                            "Permainan Gagal Dimulai", JOptionPane.ERROR_MESSAGE);
-                    openBotSetupScreen();
+                    if (sessionGen.get() == myGen) failBotStart(ex.getMessage());
                 });
             }
         }, "BotMatchLauncher-" + myGen);
         launcher.setDaemon(true);
         launcher.start();
+    }
+
+    // Hentikan sesi bot yang gagal dan pulihkan layar pengaturan agar pemain dapat mencoba lagi.
+    private void failBotStart(String message) {
+        openBotSetupScreen();
+        gamePanel.clearLoadingOverlay();
+        JOptionPane.showMessageDialog(this, message, "Permainan Gagal Dimulai", JOptionPane.ERROR_MESSAGE);
     }
 
     private void connectOnlineSilently() {
@@ -321,6 +324,8 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
             }
         }
 
+        final int myGen = sessionGen.get();
+        final int attemptId = tcpClient.prepareConnection();
         final String targetHost = host;
         final int targetPort = port;
         this.activeServerHost = targetHost;
@@ -330,10 +335,10 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
 
         Thread connector = new Thread(() -> {
             try {
-                tcpClient.connect(targetHost, targetPort, savedPlayerName);
+                tcpClient.connect(attemptId, targetHost, targetPort, savedPlayerName);
             } catch (Exception ex) {
                 SwingUtilities.invokeLater(() -> {
-                    if (sessionMode == SessionMode.ONLINE) {
+                    if (sessionGen.get() == myGen && sessionMode == SessionMode.ONLINE) {
                         onlineLobbyPanel.setOnlineState(
                                 false, false,
                                 "Server " + targetHost + ":" + targetPort
@@ -372,6 +377,7 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
         reconnectOnlineLobby();
     }
 
+    // Pengiriman perintah lobby dan permainan melalui TCP.
     public void sendLobbyCommand(String cmd) {
         tcpClient.sendLine(cmd);
     }
@@ -424,17 +430,28 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
         }
     }
 
+    // Hapus data koneksi dan arena lama sebelum berpindah sesi.
     private void shutdownNetworkOnly() {
+        waitingForBotStart = false;
         gamePanel.stopRendering();
         udpClient.stop();
         tcpClient.disconnect();
+        pendingMap = null;
+        syncedMap = null;
         myPlayerId = -1;
         amIRoomLeader = false;
         currentRoomCode = null;
         serverRoomsMode = false;
     }
 
-    private GameServer detachOldBotServer() {
+    // Terima server lokal hanya jika peluncurnya masih berasal dari sesi aktif.
+    private synchronized boolean attachBotServer(int generation, GameServer server) {
+        if (sessionGen.get() != generation) return false;
+        localBotServer = server;
+        return true;
+    }
+
+    private synchronized GameServer detachOldBotServer() {
         GameServer old = this.localBotServer;
         this.localBotServer = null;
         return old;
@@ -462,28 +479,31 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
         }
     }
 
-    // =========================================================================
     // PEMROSESAN PESAN SERVER DI EDT SWING
-    // =========================================================================
+    @Override
+    public void dispatch(Runnable event) {
+        SwingUtilities.invokeLater(event);
+    }
+
     @Override
     public void onTcpLine(String line) {
-        SwingUtilities.invokeLater(() -> handleServerLineOnEdt(line));
+        handleServerLineOnEdt(line);
     }
 
     @Override
     public void onTcpDisconnected(String reason) {
-        SwingUtilities.invokeLater(() -> {
-            gamePanel.stopRendering();
-            udpClient.stop();
-            if (sessionMode == SessionMode.ONLINE) {
-                cardLayout.show(rootContainer, SCREEN_ONLINE_LOBBY);
-                onlineLobbyPanel.setOnlineState(false, false, "Terputus dari server online.");
-            } else if (sessionMode == SessionMode.VS_BOT) {
-                showMainMenu();
-            }
-        });
+        if (waitingForBotStart) {
+            failBotStart(reason);
+        } else if (sessionMode == SessionMode.ONLINE) {
+            shutdownNetworkOnly();
+            cardLayout.show(rootContainer, SCREEN_ONLINE_LOBBY);
+            onlineLobbyPanel.setOnlineState(false, false, "Terputus dari server online.");
+        } else if (sessionMode == SessionMode.VS_BOT) {
+            showMainMenu();
+        }
     }
 
+    // Proses pesan TCP pada Event Dispatch Thread (EDT), yaitu thread yang mengelola komponen Swing.
     private void handleServerLineOnEdt(String line) {
         String[] parts = line.split("\\s+");
         String cmd = parts[0].toUpperCase();
@@ -597,24 +617,35 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                     }
                     break;
                 }
+                // Tunda pembentukan arena sampai CONFIG dari pertandingan ini diterima.
                 case Protocol.MAPSYNC: {
-                    String compact = line.substring(Protocol.MAPSYNC.length()).trim();
-                    syncedMap = MapLoader.decodeCompact(compact, config);
+                    syncedMap = null;
+                    pendingMap = line.substring(Protocol.MAPSYNC.length()).trim();
                     break;
                 }
+                // Gunakan konfigurasi server agar ukuran dan posisi objek arena konsisten.
                 case Protocol.CONFIG: {
+                    syncedMap = null;
+                    if (pendingMap == null) throw new IllegalStateException("MAPSYNC belum diterima");
+                    Protocol.readDisplayConfig(parts, config);
                     matchModeTime = Integer.parseInt(parts[2]);
                     config.scoreWeightPrison = Integer.parseInt(parts[3]);
                     config.scoreWeightCapture = Integer.parseInt(parts[4]);
                     matchNumberT = Integer.parseInt(parts[5]);
-                    matchTeamSize = (parts.length >= 7) ? Integer.parseInt(parts[6]) : ((matchNumberT - 1) / 2);
+                    matchTeamSize = Integer.parseInt(parts[6]);
+                    syncedMap = MapLoader.decodeCompact(pendingMap, config);
+                    pendingMap = null;
                     break;
                 }
+                // Reset penyaring UDP dan mulai render menggunakan arena yang sudah disinkronkan.
                 case Protocol.START: {
+                    waitingForBotStart = false;
                     botSetupPanel.setLoading(false, "");
                     gamePanel.clearLoadingOverlay();
-                    udpClient.resetSnapshotsForNewMatch();
-                    MapData m = syncedMap != null ? syncedMap : MapLoader.load(config.defaultMapPath, config);
+                    if (syncedMap == null) throw new IllegalStateException("Data arena belum lengkap");
+                    udpClient.resetSnapshotsForNewMatch(Integer.parseInt(parts[2]));
+                    MapData m = syncedMap;
+                    syncedMap = null;
                     gamePanel.startLiveMatch(
                             m, udpClient, myPlayerId, myTeam,
                             matchModeTime, matchNumberT, matchTeamSize, lobbyNames
@@ -654,6 +685,15 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                 }
                 case Protocol.ERR: {
                     String humanMsg = line.substring(4).replace('_', ' ');
+                    if (waitingForBotStart) {
+                        failBotStart(humanMsg);
+                        break;
+                    }
+                    if (sessionMode == SessionMode.ONLINE && myPlayerId < 0) {
+                        shutdownNetworkOnly();
+                        onlineLobbyPanel.setOnlineState(false, false, humanMsg);
+                        break;
+                    }
                     if (sessionMode == SessionMode.ONLINE) {
                         onlineLobbyPanel.appendChatMessage("Info: " + humanMsg);
                     }
@@ -663,7 +703,13 @@ public final class GameClient extends JFrame implements TcpClient.Listener {
                 default:
                     break;
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            if (Protocol.WELCOME.equals(cmd) || Protocol.MAPSYNC.equals(cmd)
+                    || Protocol.CONFIG.equals(cmd) || Protocol.START.equals(cmd)) {
+                showMainMenu();
+                JOptionPane.showMessageDialog(this, cmd + " gagal: " + ex.getMessage(),
+                        "Gagal menyiapkan sesi", JOptionPane.ERROR_MESSAGE);
+            }
         }
     }
 

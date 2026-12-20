@@ -27,9 +27,7 @@ public final class PacketCodec {
         public boolean sprintHeld;
     }
 
-    // -------------------------------------------------------------------------
     // Tipe 0: HELLO UDP (Klien -> Server, ack manual pendaftaran alamat UDP)
-    // -------------------------------------------------------------------------
     public static byte[] encodeHello(int token) throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(8);
         try (DataOutputStream out = new DataOutputStream(bos)) {
@@ -40,9 +38,7 @@ public final class PacketCodec {
         return bos.toByteArray();
     }
 
-    // -------------------------------------------------------------------------
     // Tipe 1: INPUT UDP (Klien -> Server, arah gerak + hold-to-sprint)
-    // -------------------------------------------------------------------------
     public static byte[] encodeInput(int token, int seq, byte dirX, byte dirY, boolean sprintHeld)
             throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(16);
@@ -87,13 +83,13 @@ public final class PacketCodec {
         return (byte) (v < 0 ? -1 : (v > 0 ? 1 : 0));
     }
 
-    // -------------------------------------------------------------------------
     // Tipe 2: SNAPSHOT UDP (Server -> Klien, difilter per tim)
-    // -------------------------------------------------------------------------
+    // Tambahkan identitas pertandingan pada paket UDP. Format frame replay tetap memakai bagian data yang sama.
     public static byte[] encodeSnapshot(Snapshot s) throws IOException {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(256);
         try (DataOutputStream out = new DataOutputStream(bos)) {
             writeSnapshotToStream(out, s);
+            out.writeInt(s.matchId);
             out.flush();
         }
         return bos.toByteArray();
@@ -120,12 +116,16 @@ public final class PacketCodec {
         out.writeInt(s.revealedBushBitmask);
     }
 
+    // Baca snapshot sesuai urutan field dan pastikan paket tidak memiliki sisa byte.
     public static Snapshot decodeSnapshot(byte[] data, int len) throws IOException {
-        if (data == null || len < 18) {
+        if (data == null || len < 22) {
             throw new IOException("Paket SNAPSHOT terlalu pendek: " + len);
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(data, 0, len))) {
-            return readSnapshotFromStream(in);
+            Snapshot snap = readSnapshotFromStream(in);
+            snap.matchId = in.readInt();
+            if (in.available() != 0) throw new IOException("Ukuran snapshot tidak sesuai");
+            return snap;
         }
     }
 

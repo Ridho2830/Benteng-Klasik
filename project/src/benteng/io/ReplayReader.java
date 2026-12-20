@@ -5,6 +5,7 @@ import benteng.common.MapData;
 import benteng.common.PacketCodec;
 import benteng.common.Snapshot;
 import benteng.common.Team;
+
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
@@ -59,14 +60,12 @@ public final class ReplayReader {
                 data.playerTeams.put(id, team);
             }
 
+            // Setiap frame diawali penanda 1, sedangkan penanda 0 mengakhiri replay.
             while (true) {
-                boolean hasMore;
-                try {
-                    hasMore = in.readBoolean();
-                } catch (EOFException eof) {
-                    break;
-                }
-                if (!hasMore) break;
+                int marker = in.read();
+                if (marker == -1) throw new EOFException("Replay terpotong sebelum penanda akhir");
+                if (marker == 0) break;
+                if (marker != 1) throw new IOException("Penanda frame replay tidak valid");
                 data.frames.add(PacketCodec.readSnapshotFromStream(in));
             }
             return data;

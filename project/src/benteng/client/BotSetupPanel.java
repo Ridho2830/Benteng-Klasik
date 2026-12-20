@@ -1,6 +1,7 @@
 package benteng.client;
 
 import benteng.common.Team;
+
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -19,6 +20,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
+
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -219,6 +221,7 @@ public final class BotSetupPanel extends JPanel {
         refreshSelections();
     }
 
+    // Nonaktifkan tombol mulai dan kembali selama sesi bot disiapkan.
     public void setLoading(boolean loading, String message) {
         startBtn.setEnabled(!loading);
         backBtn.setEnabled(!loading);
@@ -268,7 +271,7 @@ public final class BotSetupPanel extends JPanel {
     }
 
     private void addChoicePill(JPanel container, List<ChoicePill> list,
-                               String label, int val, boolean isSize) {
+            String label, int val, boolean isSize) {
         JButton b = new JButton(label);
         b.setUI(new BasicButtonUI());
         b.setOpaque(true);

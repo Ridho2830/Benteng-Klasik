@@ -1,10 +1,9 @@
 package benteng.client;
 
 import benteng.common.Team;
+
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
-import java.awt.Toolkit;
-import java.awt.datatransfer.StringSelection;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Dimension;
@@ -14,9 +13,12 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
 import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
+
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -357,7 +359,7 @@ public final class OnlineLobbyPanel extends JPanel {
     }
 
     private JPanel buildTeamCard(String title, JLabel countLabel, Color headerBg, Color titleColor,
-                                 JPanel listContainer, JButton joinBtn, JButton addBotBtn) {
+            JPanel listContainer, JButton joinBtn, JButton addBotBtn) {
         JPanel card = new JPanel(new BorderLayout(0, 10));
         card.setBackground(new Color(18, 32, 25, 238));
         card.setBorder(BorderFactory.createCompoundBorder(
@@ -451,6 +453,7 @@ public final class OnlineLobbyPanel extends JPanel {
         chatArea.setCaretPosition(chatArea.getDocument().getLength());
     }
 
+    // Atur status koneksi dan ketersediaan tombol sesuai peran pemain.
     public void setOnlineState(boolean connected, boolean isRoomLeader, String statusMessage) {
         this.connectedState = connected;
         this.leaderState = isRoomLeader;
@@ -490,9 +493,7 @@ public final class OnlineLobbyPanel extends JPanel {
         }
     }
 
-    // =========================================================================
     // MODE ONLINE MULTI-ROOM
-    // =========================================================================
 
     /** Dipanggil saat WELCOME: server mode room (online) atau single (LAN lama). */
     public void setRoomsMode(boolean rooms) {
@@ -543,6 +544,7 @@ public final class OnlineLobbyPanel extends JPanel {
         rebuildOnlineList();
     }
 
+    // Bangun ulang daftar pemain berdasarkan data ONLINE dari server.
     private void rebuildOnlineList() {
         onlineListContainer.removeAll();
         int shown = 0;
@@ -583,11 +585,7 @@ public final class OnlineLobbyPanel extends JPanel {
         if (!isMe && inRoom && roomsMode && status == 'L') {
             JButton inviteBtn = makeFlatButton("Undang", new Color(217, 119, 6), Color.WHITE);
             inviteBtn.setBorder(BorderFactory.createEmptyBorder(3, 10, 3, 10));
-            inviteBtn.addActionListener(e -> {
-                client.invitePlayer(id);
-                inviteBtn.setEnabled(false);
-                inviteBtn.setText("Terkirim");
-            });
+            inviteBtn.addActionListener(e -> client.invitePlayer(id));
             row.add(inviteBtn, BorderLayout.EAST);
         }
         return row;
@@ -673,6 +671,7 @@ public final class OnlineLobbyPanel extends JPanel {
         ));
     }
 
+    // Roster tim dan kartu pemain berdasarkan data dari server.
     public void updateRoster(String rawPayload, int myId) {
         blueSlotsContainer.removeAll();
         redSlotsContainer.removeAll();
@@ -738,7 +737,7 @@ public final class OnlineLobbyPanel extends JPanel {
     }
 
     private JPanel createPlayerRowCard(int playerId, String name, Team team,
-                                       boolean ready, boolean leader, boolean isBot, boolean isMe) {
+            boolean ready, boolean leader, boolean isBot, boolean isMe) {
         JPanel row = new JPanel(new BorderLayout(10, 0));
         row.setMaximumSize(new Dimension(520, 48));
         row.setPreferredSize(new Dimension(260, 48));

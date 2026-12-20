@@ -12,6 +12,7 @@ import benteng.client.GameClient;
  * - Demo Modul 4   : benteng.test.RaceDemo & benteng.test.DeadlockDemo
  */
 public class BentenganNusantara {
+    // Jalankan klien Swing melalui satu titik masuk.
     public static void main(String[] args) {
         GameClient.main(args);
     }

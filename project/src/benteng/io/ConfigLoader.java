@@ -1,6 +1,7 @@
 package benteng.io;
 
 import benteng.common.GameConfig;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
@@ -17,6 +18,7 @@ public final class ConfigLoader {
     private ConfigLoader() {
     }
 
+    // Nilai bawaan GameConfig dipakai ketika properti yang sesuai tidak tersedia.
     public static GameConfig load(String path) throws IOException {
         GameConfig cfg = new GameConfig();
         File file = MapLoader.resolvePath(path);

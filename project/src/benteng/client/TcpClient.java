@@ -1,6 +1,7 @@
 package benteng.client;
 
 import benteng.common.Protocol;
+
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
@@ -19,6 +20,10 @@ public class TcpClient {
         void onTcpLine(String line);
 
         void onTcpDisconnected(String reason);
+
+        default void dispatch(Runnable event) {
+            event.run();
+        }
     }
 
     private Socket socket;
@@ -26,7 +31,8 @@ public class TcpClient {
     private Thread readerThread;
     private volatile boolean connected = false;
     private volatile boolean closing = false;
-    private int connectionGen = 0;
+    // Nomor generasi membedakan koneksi aktif dari permintaan yang sudah dibatalkan.
+    private volatile int connectionGen = 0;
     private final Listener listener;
 
     public TcpClient(Listener listener) {
@@ -37,31 +43,47 @@ public class TcpClient {
         return connected;
     }
 
-    public void connect(String host, int port, String playerName) throws IOException {
+    // Tetapkan nomor sesi sebelum thread koneksi dijalankan.
+    public synchronized int prepareConnection() {
         disconnect();
-
-        Socket newSocket = new Socket();
-        newSocket.connect(new InetSocketAddress(host, port), 5000);
-        newSocket.setTcpNoDelay(true);
-        PrintWriter newOut = new PrintWriter(
-                new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8), true);
-
-        final int myGen;
-        synchronized (this) {
-            myGen = ++connectionGen;
-            closing = false;
-            socket = newSocket;
-            out = newOut;
-            connected = true;
-            readerThread = new Thread(() -> readLoop(newSocket, myGen), "TcpClientReader-" + myGen);
-            readerThread.setDaemon(true);
-            readerThread.start();
-        }
-
-        sendLine(Protocol.HELLO + " " + sanitizeName(playerName));
+        return connectionGen;
     }
 
+    public void connect(String host, int port, String playerName) throws IOException {
+        connect(prepareConnection(), host, port, playerName);
+    }
+
+    public void connect(int myGen, String host, int port, String playerName) throws IOException {
+        if (myGen != connectionGen) return;
+        Socket newSocket = new Socket();
+        try {
+            newSocket.connect(new InetSocketAddress(host, port), 5000);
+            newSocket.setTcpNoDelay(true);
+            PrintWriter newOut = new PrintWriter(
+                    new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8), true);
+            synchronized (this) {
+                if (myGen != connectionGen) {
+                    newSocket.close();
+                    return;
+                }
+                closing = false;
+                socket = newSocket;
+                out = newOut;
+                connected = true;
+                readerThread = new Thread(() -> readLoop(newSocket, myGen), "TcpClientReader-" + myGen);
+                readerThread.setDaemon(true);
+                readerThread.start();
+            }
+            newOut.println(Protocol.HELLO + " " + sanitizeName(playerName));
+        } catch (IOException e) {
+            newSocket.close();
+            throw e;
+        }
+    }
+
+    // Pembacaan TCP dapat menunggu data, sehingga berjalan pada thread tersendiri.
     private void readLoop(Socket mySocket, int myGen) {
+        String reason = "Server menutup koneksi.";
         try (Scanner in = new Scanner(mySocket.getInputStream(), StandardCharsets.UTF_8.name())) {
             while (connected && !mySocket.isClosed() && in.hasNextLine()) {
                 synchronized (this) {
@@ -73,17 +95,14 @@ public class TcpClient {
                     break;
                 }
                 if (listener != null) {
-                    listener.onTcpLine(line);
+                    // Periksa generasi ketika callback dijalankan, termasuk callback yang tertunda di EDT.
+                    listener.dispatch(() -> {
+                        if (connectionGen == myGen) listener.onTcpLine(line);
+                    });
                 }
             }
         } catch (Exception e) {
-            boolean shouldNotify;
-            synchronized (this) {
-                shouldNotify = (connectionGen == myGen) && !closing;
-            }
-            if (shouldNotify && listener != null) {
-                listener.onTcpDisconnected("Koneksi TCP terputus: " + e.getMessage());
-            }
+            reason = "Koneksi TCP terputus: " + e.getMessage();
         } finally {
             boolean notify = false;
             synchronized (this) {
@@ -101,9 +120,17 @@ public class TcpClient {
             } catch (IOException ignored) {
             }
             if (notify && listener != null) {
-                listener.onTcpDisconnected("Server menutup koneksi.");
+                final String message = reason;
+                listener.dispatch(() -> {
+                    if (connectionGen == myGen) listener.onTcpDisconnected(message);
+                });
             }
         }
+    }
+
+    // Perintah dari peluncur lama tidak boleh dikirim melalui koneksi baru.
+    public synchronized void sendLine(int generation, String line) {
+        if (generation == connectionGen) sendLine(line);
     }
 
     public synchronized void sendLine(String line) {

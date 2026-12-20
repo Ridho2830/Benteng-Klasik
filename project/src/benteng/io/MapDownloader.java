@@ -2,6 +2,7 @@ package benteng.io;
 
 import benteng.common.GameConfig;
 import benteng.common.MapData;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -49,7 +50,7 @@ public final class MapDownloader {
      * Mengunduh satu file map .txt langsung dari URL dan menyimpannya ke targetDir.
      */
     public static DownloadReport downloadSingleMap(String urlString, File targetDir,
-                                                   String targetFileName, GameConfig cfg) {
+            String targetFileName, GameConfig cfg) {
         if (urlString == null || urlString.trim().isEmpty()) {
             return new DownloadReport(false, "-", "Alamat map tidak valid (kosong)");
         }
@@ -87,7 +88,7 @@ public final class MapDownloader {
             conn.setReadTimeout(TIMEOUT_MS);
 
             try (InputStream in = conn.getInputStream();
-                 FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    FileOutputStream fos = new FileOutputStream(tmpFile)) {
                 byte[] buf = new byte[BUFFER_SIZE];
                 int read;
                 long total = 0;
@@ -124,6 +125,7 @@ public final class MapDownloader {
 
     /**
      * Mengunduh daftar index map (format baris: <namaFile> <versi>) lalu mengunduh map yang belum ada.
+     * Baca daftar map dari URL, lalu unduh dan validasi setiap entri.
      */
     public static DownloadReport syncFromIndexUrl(String indexUrlString, File mapsDir, GameConfig cfg) {
         if (indexUrlString == null || indexUrlString.trim().isEmpty()) {

@@ -4,6 +4,7 @@ import benteng.common.GameConfig;
 import benteng.common.Player;
 import benteng.common.Status;
 import benteng.common.Team;
+
 import java.util.List;
 
 /**
@@ -43,6 +44,7 @@ public class ScoreBoard {
         return held;
     }
 
+    // Hitung poin dari tahanan aktif serta total penangkapan menggunakan bobot konfigurasi.
     public int computeScore(Team team, List<Player> players, GameConfig cfg) {
         int activePrisoners = countActivePrisonersHeldBy(team, players);
         int captures = getTotalCaptures(team);

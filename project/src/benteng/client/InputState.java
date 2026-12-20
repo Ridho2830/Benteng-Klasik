@@ -6,6 +6,7 @@ package benteng.client;
  * - SHIFT atau SPACE ditahan untuk Hold-to-Sprint (MVP 1.1 08.2).
  */
 public class InputState {
+    // EDT menyimpan keadaan tombol dan thread UDP membacanya untuk mengirim input.
     private volatile boolean up, down, left, right;
     private volatile boolean shiftSprint, spaceSprint;
     private volatile Runnable onChangeListener;
@@ -49,6 +50,7 @@ public class InputState {
         }
     }
 
+    // Netralisasi tombol saat fokus hilang atau sesi berakhir agar pemain tidak terus bergerak.
     public void resetAll() {
         byte prevX = getDirX();
         byte prevY = getDirY();

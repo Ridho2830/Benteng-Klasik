@@ -11,6 +11,7 @@ import java.util.List;
  * - Stamina lawan tidak dikirim ke klien lawan (bernilai -1 pada PlayerView lawan).
  */
 public class Snapshot {
+    public int matchId; // Hanya untuk paket UDP, tidak disimpan dalam frame replay.
     public int snapSeq;
     public int tick;
     public final List<PlayerView> players = new ArrayList<>();
@@ -18,6 +19,7 @@ public class Snapshot {
     public short capturesX;
     public int revealedBushBitmask; // Bit i = 1 jika LogicalBush ke-i sedang revealed bagi tim penerima
 
+    // Representasi pemain untuk dikirim kepada klien sesuai informasi yang boleh dilihat.
     public static class PlayerView {
         public byte id;
         public byte teamOrdinal; // 0 = Z, 1 = X

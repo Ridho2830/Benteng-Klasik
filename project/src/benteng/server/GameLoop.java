@@ -7,6 +7,7 @@ import benteng.common.Team;
 import benteng.io.MatchLogger;
 import benteng.io.ReplayWriter;
 import benteng.io.ResultStore;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -53,6 +54,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
         this.botAI = candidateAI.hasBots() ? candidateAI : null;
     }
 
+    // Ubah flag volatile agar permintaan berhenti terlihat oleh thread game loop.
     public void stopLoop() {
         loopRunning = false;
     }
@@ -87,6 +89,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
         final int snapshotEvery = Math.max(1, tickRate / snapRate);
         final long tickNanos = 1_000_000_000L / tickRate;
 
+        // Jadwal tick memakai waktu monoton agar jeda simulasi dapat dihitung secara konsisten.
         long next = System.nanoTime();
         // Kirim snapshot awal (tick 0) agar semua klien langsung menampilkan posisi di benteng
         sendAndRecordSnapshot(0);
@@ -130,6 +133,7 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
         }
     }
 
+    // Kirim snapshot sesuai perspektif tim dan simpan snapshot penuh untuk replay.
     private void sendAndRecordSnapshot(int tick) {
         int seq = broadcaster.nextSeq();
         broadcaster.broadcastFilteredSnapshots(state, seq, tick);
@@ -137,11 +141,14 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
             try {
                 Snapshot full = state.bushVisibility.buildObserverSnapshot(state, seq, tick);
                 replayWriter.writeFrame(full);
-            } catch (IOException ignored) {
+            } catch (IOException e) {
+                room.log("Perekaman replay dihentikan: " + e.getMessage());
+                replayWriter = null;
             }
         }
     }
 
+    // Tutup penyimpanan setelah loop selesai, termasuk saat pertandingan dihentikan.
     private void closeOutputs() {
         if (matchLogger != null) {
             matchLogger.close();
@@ -149,14 +156,13 @@ public final class GameLoop implements Runnable, RuleEngine.TickEventListener {
         if (replayWriter != null) {
             try {
                 replayWriter.close();
-            } catch (IOException ignored) {
+            } catch (IOException e) {
+                room.log("Gagal menyelesaikan replay: " + e.getMessage());
             }
         }
     }
 
-    // =========================================================================
     // IMPLEMENTASI CALLBACK KEJADIAN PENTING (LOG + BROADCAST TCP EVENT/END)
-    // =========================================================================
     @Override
     public void onPlayerExitedFortress(long tick, Player player) {
         if (matchLogger != null) {

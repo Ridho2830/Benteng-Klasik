@@ -57,6 +57,7 @@ public class GameConfig {
     // URL daftar map eksternal untuk Modul 2 (MapDownloader)
     public String mapIndexUrl = "";
 
+    // Skala ukuran benteng mengikuti jumlah pemain per tim.
     public float scaledFortressRadius(float mapBaseRadius, int teamSize) {
         return mapBaseRadius + fortressRadiusPerPlayer * Math.max(1, teamSize);
     }

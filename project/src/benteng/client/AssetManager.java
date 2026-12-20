@@ -1,8 +1,10 @@
 package benteng.client;
 
 import benteng.common.Team;
+
 import java.awt.image.BufferedImage;
 import java.io.File;
+
 import javax.imageio.ImageIO;
 
 /**
@@ -40,6 +42,7 @@ public final class AssetManager {
     private AssetManager() {
     }
 
+    // Sinkronisasi mencegah dua thread memuat aset yang sama secara bersamaan.
     public static synchronized void ensureLoaded() {
         if (loaded) return;
         loaded = true;

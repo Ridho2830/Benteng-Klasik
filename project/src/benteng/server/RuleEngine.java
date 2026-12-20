@@ -9,6 +9,7 @@ import benteng.common.Protocol;
 import benteng.common.Rect;
 import benteng.common.Status;
 import benteng.common.Team;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,6 +54,7 @@ public class RuleEngine {
         void onMatchEnded(long tick, String result, String reason, int scoreZ, int scoreX);
     }
 
+    // Salinan status dan nomor pemain sebelum evaluasi penangkapan dan pembebasan.
     public static class FrozenPlayer {
         public final int id;
         public final Team team;
@@ -245,9 +247,8 @@ public class RuleEngine {
         evaluateMatchTermination(tick, winningTeams);
     }
 
-    // =========================================================================
     // LANGKAH 1: INPUT & TIMEOUT UDP
-    // =========================================================================
+    // Game loop mengambil input dari jaringan dan bot, kemudian menerapkannya ke state.
     private void applyQueuedCommands(long tick) {
         List<InputQueue.Command> cmds = inputQueue.drain();
         long nowMs = System.currentTimeMillis();
@@ -256,6 +257,7 @@ public class RuleEngine {
             Player p = state.findPlayerById(c.playerId);
             if (p == null) continue;
             if (c.type == InputQueue.CommandType.MOVE) {
+                if (!p.connected) continue;
                 p.dirX = c.dirX;
                 p.dirY = c.dirY;
                 p.sprintHeld = c.flag;
@@ -272,21 +274,20 @@ public class RuleEngine {
             }
         }
 
-        if (enforceUdpTimeout && state.config.udpTimeoutMs > 0) {
-            for (Player p : state.players) {
-                if (p.isBot) continue;
-                if (p.lastUdpTimeMs > 0 && (nowMs - p.lastUdpTimeMs) > state.config.udpTimeoutMs) {
-                    p.dirX = 0;
-                    p.dirY = 0;
-                    p.sprintHeld = false;
-                }
+        for (Player p : state.players) {
+            if (p.isBot) continue;
+            boolean timedOut = enforceUdpTimeout && state.config.udpTimeoutMs > 0
+                    && p.lastUdpTimeMs > 0 && nowMs - p.lastUdpTimeMs > state.config.udpTimeoutMs;
+            // Netralisasi gerak ketika koneksi putus atau input melewati batas waktu.
+            if (!p.connected || timedOut) {
+                p.dirX = 0;
+                p.dirY = 0;
+                p.sprintHeld = false;
             }
         }
     }
 
-    // =========================================================================
     // LANGKAH 2: STAMINA, SPRINT, & ZONA REGENERASI (+15%)
-    // =========================================================================
     private double advanceStaminaAndComputeStepDistance(Player p, double dtSub) {
         GameConfig cfg = state.config;
         Circle ownRegen = state.getRegenZone(p.team);
@@ -388,11 +389,9 @@ public class RuleEngine {
         else if (p.dirY > 0) p.facingDir = 0;
     }
 
-    // =========================================================================
     // LANGKAH 3 & 4: FISIKA COLLISION PADAT SIMULTAN & REKAMAN KONTAK
-    // =========================================================================
     private void clampAgainstStaticWorld(int idx, Player p, float sx, float sy,
-                                         float[] candX, float[] candY) {
+            float[] candX, float[] candY) {
         float r = state.config.playerRadius;
         float x = candX[idx];
         float y = candY[idx];
@@ -513,7 +512,7 @@ public class RuleEngine {
      * oleh pemain lain yang menabraknya; hasil sepenuhnya simetris dan independen dari urutan array/ID.
      */
     private void resolveSimultaneousPlayerCollisions(float[] startX, float[] startY,
-                                                     float[] candX, float[] candY) {
+            float[] candX, float[] candY) {
         int n = state.players.size();
         float minDist = 2.0f * state.config.playerRadius;
         float[] corrX = new float[n];
@@ -655,9 +654,7 @@ public class RuleEngine {
         return false;
     }
 
-    // =========================================================================
     // LANGKAH 5: TRANSISI BENTENG SENDIRI & PENGACAKAN KELUAR BERSAMAAN
-    // =========================================================================
     private void processOwnFortressTransitions(
             long tick,
             boolean[] touchingOwnAtEnd,
@@ -739,9 +736,7 @@ public class RuleEngine {
         }
     }
 
-    // =========================================================================
     // LANGKAH 7c & 7d: GRAF BFS PEMBEBASAN BERANTAI (BAGIAN 12 MVP 1.1)
-    // =========================================================================
     private Set<Integer> computeChainLiberations(FrozenPlayer[] snapshot, boolean[][] pairContact) {
         int n = snapshot.length;
         Set<Integer> liberated = new LinkedHashSet<>();
@@ -795,9 +790,7 @@ public class RuleEngine {
         return liberated;
     }
 
-    // =========================================================================
     // LANGKAH 9: PENERAPAN TANGKAPAN, SPAWN PENJARA AMAN, & PEMBEBASAN
-    // =========================================================================
     private void applyCapturesAndLiberations(
             long tick,
             FrozenPlayer[] snapshot,
@@ -917,9 +910,7 @@ public class RuleEngine {
         return min;
     }
 
-    // =========================================================================
     // LANGKAH 11: PRIORITAS AKHIR PERTANDINGAN (BAGIAN 16.2 MVP 1.1)
-    // =========================================================================
     private void evaluateMatchTermination(long tick, Set<Team> winningTeams) {
         // Prioritas 1: Sentuh Benteng Lawan
         if (!winningTeams.isEmpty()) {

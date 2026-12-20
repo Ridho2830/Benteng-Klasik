@@ -52,6 +52,7 @@ public class InputQueue {
         }
     }
 
+    // Tukar buffer ketika kunci dipegang agar produsen dapat mengisi antrean baru selama tick diproses.
     public List<Command> drain() {
         synchronized (inputLock) {
             List<Command> out = buffer;

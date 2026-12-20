@@ -23,6 +23,7 @@ import benteng.server.GameServer;
 import benteng.server.GameState;
 import benteng.server.InputQueue;
 import benteng.server.RuleEngine;
+
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -66,6 +67,11 @@ public class RuleScenarioTest {
         runTest("T-16 Kapasitas Slot Spawn Penjara Terjamin & Tolak Map Terlalu Kecil (Bagian 11.3 / K21)", RuleScenarioTest::testT16_PrisonSpawnCapacity);
         runTest("T-17 Mode Online Multi-Room: Buat Room, Undang, Gabung Kode, 2 Laga Paralel", RuleScenarioTest::testT17_MultiRoomOnline);
         runTest("T-18 Bot Fleksibel di Room (3 Manusia + 1 Bot = 2v2, ADDBOT/REMOVEBOT/AUTOBOT)", RuleScenarioTest::testT18_RoomBotsAndAutoBalance);
+        runTest("T-19 CSV desimal dan replay terpotong", RuleScenarioTest::testT19_Outputs);
+        runTest("T-20 Input putus dan target akhir bot", RuleScenarioTest::testT20_DisconnectBot);
+        runTest("T-21 SINGLE, antrean lobby dan socket sebelum HELLO", RuleScenarioTest::testT21_Single);
+        runTest("T-22 Sumber UDP, pergantian laga dan CONFIG", RuleScenarioTest::testT22_Snapshots);
+        runTest("T-23 Respons tertunda setelah ganti koneksi", RuleScenarioTest::testT23_Connection);
 
         System.out.println("======================================================================");
         System.out.printf(" HASIL AKHIR: %d PASS, %d FAIL%n", passed, failed);
@@ -92,9 +98,7 @@ public class RuleScenarioTest {
         void run() throws Exception;
     }
 
-    // -------------------------------------------------------------------------
     // Helper pembuat arena uji bersih 1600x900
-    // -------------------------------------------------------------------------
     private static GameState createTestState(int perTeam, long seed) throws Exception {
         GameConfig cfg = ConfigLoader.load("config/game.properties");
         cfg.modeTimeSeconds = 0; // default infinity untuk tes aturan murni
@@ -122,9 +126,7 @@ public class RuleScenarioTest {
         p.dirY = 0;
     }
 
-    // =========================================================================
     // T-01: Tabel 3v3 Bagian 07.5 MVP 1.1
-    // =========================================================================
     private static void testT01_NumberTable3v3() throws Exception {
         GameState st = createTestState(3, 12345L);
         InputQueue q = new InputQueue();
@@ -202,9 +204,7 @@ public class RuleScenarioTest {
         assertNums(st, 5, 4, 3, 0, 1, 2);
     }
 
-    // =========================================================================
     // T-02: Penangkapan Simultan & Kontak Tidak Menjalar (Bagian 10.5)
-    // =========================================================================
     private static void testT02_Captures() throws Exception {
         // Contoh B: 1 pemain menangkap 2 lawan langsung di tick yang sama -> +2 tangkapan
         GameState st = createTestState(2, 42L);
@@ -231,10 +231,15 @@ public class RuleScenarioTest {
         // Contoh C: 2 penangkap menyentuh 1 korban -> hanya +1 tangkapan
         st = createTestState(2, 43L);
         eng = new RuleEngine(st, new InputQueue());
-        z1 = st.players.get(0); z2 = st.players.get(1); x1 = st.players.get(2);
-        placeFreeAt(x1, 700, 200); eng.tick(0); // x1=1
-        placeFreeAt(z2, 600, 200); eng.tick(1); // z2=1, x1=2
-        placeFreeAt(z1, 500, 200); eng.tick(2); // z1=1, z2=2, x1=3
+        z1 = st.players.get(0);
+        z2 = st.players.get(1);
+        x1 = st.players.get(2);
+        placeFreeAt(x1, 700, 200);
+        eng.tick(0); // x1=1
+        placeFreeAt(z2, 600, 200);
+        eng.tick(1); // z2=1, x1=2
+        placeFreeAt(z1, 500, 200);
+        eng.tick(2); // z1=1, z2=2, x1=3
 
         placeFreeAt(x1, 700, 250);
         placeFreeAt(z1, 700 - d, 250);
@@ -246,10 +251,15 @@ public class RuleScenarioTest {
         // Contoh D: X1(1) menangkap Z1(2), dan Z1(2) menangkap X2(3) pada tick yang sama!
         st = createTestState(2, 44L);
         eng = new RuleEngine(st, new InputQueue());
-        z1 = st.players.get(0); x1 = st.players.get(2); x2 = st.players.get(3);
-        placeFreeAt(x2, 900, 250); eng.tick(0);
-        placeFreeAt(z1, 700, 250); eng.tick(1);
-        placeFreeAt(x1, 500, 250); eng.tick(2); // x1=1, z1=2, x2=3
+        z1 = st.players.get(0);
+        x1 = st.players.get(2);
+        x2 = st.players.get(3);
+        placeFreeAt(x2, 900, 250);
+        eng.tick(0);
+        placeFreeAt(z1, 700, 250);
+        eng.tick(1);
+        placeFreeAt(x1, 500, 250);
+        eng.tick(2); // x1=1, z1=2, x2=3
 
         placeFreeAt(z1, 700, 250);
         placeFreeAt(x1, 700 - d, 250);
@@ -261,9 +271,7 @@ public class RuleScenarioTest {
         assertEq(1, st.scoreBoard.getTotalCaptures(Team.Z), "Tangkapan Z = 1");
     }
 
-    // =========================================================================
     // T-03: Graf BFS Pembebasan Berantai & Jalur Alternatif (Bagian 12.4 A-E)
-    // =========================================================================
     private static void testT03_ChainLiberations() throws Exception {
         // Contoh C: Jalur alternatif (P - A, A - B, A - D, B - C, D - C; B disentuh penjaga X < T)
         // Hasil: A, D, C bebas lewat A-D-C; B tetap tahanan!
@@ -313,9 +321,7 @@ public class RuleScenarioTest {
         assertEq(Status.MANTAN, pB.status, "Mantan tahanan lawan (nomor T) tidak boleh memblokir pembebasan");
     }
 
-    // =========================================================================
     // T-04: Prioritas Menang vs Tertangkap & Seri Sentuh Benteng (Bagian 13.2)
-    // =========================================================================
     private static void testT04_WinVsCaptureAndDraw() throws Exception {
         // Z1(2) menyentuh Benteng X sekaligus disentuh penjaga X1(0) pada tick yang sama -> Z menang & tidak tertangkap!
         GameState st = createTestState(1, 77L);
@@ -356,9 +362,7 @@ public class RuleScenarioTest {
         assertEq(Protocol.RES_DRAW, st.endResult, "Sentuh benteng bersamaan wajib DRAW");
     }
 
-    // =========================================================================
     // T-05: Transisi Benteng Tahap 1 Sebelum Snapshot (Bagian 14.4 A & B)
-    // =========================================================================
     private static void testT05_FortressTransitionBeforeSnapshot() throws Exception {
         // Contoh A: Z1(2) kembali menyentuh benteng sendiri bersamaan kontak dengan X1(1) -> Z1 jadi 0 dulu & menangkap X1!
         GameState st = createTestState(1, 88L);
@@ -380,9 +384,7 @@ public class RuleScenarioTest {
         assertEq(Status.TAHANAN, x1.status, "X1(1) justru tertangkap oleh Z1(0)");
     }
 
-    // =========================================================================
     // T-06: Semak Gabungan, Timer Reveal 2 Detik, & Filtrasi Snapshot (Bagian 15)
-    // =========================================================================
     private static void testT06_BushRevealAndFiltering() throws Exception {
         GameState st = createTestState(2, 99L);
         RuleEngine eng = new RuleEngine(st, new InputQueue());
@@ -466,9 +468,7 @@ public class RuleScenarioTest {
                 "Setelah 2 detik berakhir, Z1 tersembunyi kembali");
     }
 
-    // =========================================================================
     // T-07 & T-08: Skor, Semua Tertangkap, & Ambang/Batal Menyerah (Bagian 16)
-    // =========================================================================
     private static void testT07_ScoringAndAllCaptured() throws Exception {
         // Contoh 16.3: Z menangkap 5 kali & menahan 2 pemain X -> 2*2 + 5*1 = 9
         //              X menangkap 4 kali & menahan 1 pemain Z -> 1*2 + 4*1 = 6
@@ -486,10 +486,14 @@ public class RuleScenarioTest {
         st = createTestState(2, 112L);
         RuleEngine eng = new RuleEngine(st, new InputQueue());
         Player z1 = st.players.get(0), z2 = st.players.get(1), x1 = st.players.get(2);
-        placeFreeAt(z1, 600, 400); eng.tick(0);
-        placeFreeAt(z2, 600, 500); eng.tick(1);
-        placeFreeAt(x1, 600, 400 + st.config.playerRadius * 2); eng.tick(2); // x1(1) menangkap z1
-        placeFreeAt(x1, 600, 500 - st.config.playerRadius * 2); eng.tick(3); // x1(1) menangkap z2
+        placeFreeAt(z1, 600, 400);
+        eng.tick(0);
+        placeFreeAt(z2, 600, 500);
+        eng.tick(1);
+        placeFreeAt(x1, 600, 400 + st.config.playerRadius * 2);
+        eng.tick(2); // x1(1) menangkap z1
+        placeFreeAt(x1, 600, 500 - st.config.playerRadius * 2);
+        eng.tick(3); // x1(1) menangkap z2
         assertEq(Status.TAHANAN, z1.status, "Z1 ditahan");
         assertEq(Status.TAHANAN, z2.status, "Z2 ditahan");
         assertTrue(!st.ended, "Semua anggota satu tim tertangkap TIDAK otomatis mengakhiri pertandingan!");
@@ -528,9 +532,7 @@ public class RuleScenarioTest {
         assertEq(Protocol.REASON_SURRENDER, st.endReason, "Alasan SURRENDER");
     }
 
-    // =========================================================================
     // T-09: Simulasi Jalannya Pertandingan 2v2 Bagian 20.1 -> TIM X MENANG
-    // =========================================================================
     private static void testT09_FullMatch2v2Walkthrough() throws Exception {
         GameState st = createTestState(2, 201L);
         RuleEngine eng = new RuleEngine(st, new InputQueue());
@@ -539,22 +541,29 @@ public class RuleScenarioTest {
         float d = st.config.playerRadius * 2.0f;
 
         // 1. Z1 keluar -> 1 0 | 0 0
-        placeFreeAt(z1, 500, 450); eng.tick(0);
+        placeFreeAt(z1, 500, 450);
+        eng.tick(0);
         // 2. X1 keluar -> 2 0 | 1 0
-        placeFreeAt(x1, 1000, 450); eng.tick(1);
+        placeFreeAt(x1, 1000, 450);
+        eng.tick(1);
         // 3. X1(1) menangkap Z1(2); tangkapan X=1 -> 5P 0 | 1 0
-        placeFreeAt(x1, 500 + d, 450); eng.tick(2);
+        placeFreeAt(x1, 500 + d, 450);
+        eng.tick(2);
         assertEq(Status.TAHANAN, z1.status, "Langkah 3: Z1 tertangkap");
         // 4. Z2 keluar -> 5P 1 | 2 0
         placeFreeAt(x1, 900, 450);
-        placeFreeAt(z2, 500, 450); eng.tick(3);
+        placeFreeAt(z2, 500, 450);
+        eng.tick(3);
         // 5. Z2(1) menangkap X1(2); tangkapan Z=1 -> 5P 1 | 5P 0
-        placeFreeAt(z2, 900 - d, 450); eng.tick(4);
+        placeFreeAt(z2, 900 - d, 450);
+        eng.tick(4);
         assertEq(Status.TAHANAN, x1.status, "Langkah 5: X1 tertangkap");
         // 6. X2 keluar -> 5P 2 | 5P 1
-        placeFreeAt(x2, 1100, 450); eng.tick(5);
+        placeFreeAt(x2, 1100, 450);
+        eng.tick(5);
         // 7. Z2 membebaskan Z1 -> 5M 2 | 5P 1
-        placeFreeAt(z2, z1.x - d, z1.y); eng.tick(6);
+        placeFreeAt(z2, z1.x - d, z1.y);
+        eng.tick(6);
         assertEq(Status.MANTAN, z1.status, "Langkah 7: Z1 bebas jadi 5M");
         // 8. X2(1) kontak Z2(2) dan Z1(5M) langsung di area rumput terbuka (y=240, bebas tembok tengah!) -> keduanya tertangkap; tangkapan X=3
         placeFreeAt(z1, 800 - d, 240);
@@ -572,9 +581,7 @@ public class RuleScenarioTest {
         assertTrue(st.ended && Protocol.RES_WIN_X.equals(st.endResult), "Langkah 9: TIM X MENANG");
     }
 
-    // =========================================================================
     // T-10: Sprint, Stamina, Split Interval, & Zona Regen +15% (Bagian 08 & 09)
-    // =========================================================================
     private static void testT10_StaminaSprintAndRegenZone() throws Exception {
         GameState st = createTestState(1, 301L);
         InputQueue q = new InputQueue();
@@ -643,9 +650,7 @@ public class RuleScenarioTest {
         assertEq(numBefore, z1.number, "Zona regen tidak mereset nomor");
     }
 
-    // =========================================================================
     // T-11: Collision Padat Tanpa Dorongan & Independensi Urutan Array (Bagian 05)
-    // =========================================================================
     private static void testT11_SolidNonPushingCollision() throws Exception {
         GameState st = createTestState(2, 401L);
         InputQueue q = new InputQueue();
@@ -668,14 +673,13 @@ public class RuleScenarioTest {
         assertTrue(dist >= 2.0 * st.config.playerRadius - 0.05, "Hitbox kedua pemain tidak boleh saling menembus");
     }
 
-    // =========================================================================
     // T-12: PacketCodec Biner DataStream (Modul 2)
-    // =========================================================================
     private static void testT12_PacketCodecBinary() throws Exception {
         Random rng = new Random(777L);
         for (int trial = 0; trial < 200; trial++) {
             Snapshot s = new Snapshot();
             s.snapSeq = trial + 1;
+            s.matchId = 204;
             s.tick = trial * 2;
             s.capturesZ = (short) rng.nextInt(50);
             s.capturesX = (short) rng.nextInt(50);
@@ -699,6 +703,7 @@ public class RuleScenarioTest {
             byte[] bytes = PacketCodec.encodeSnapshot(s);
             Snapshot dec = PacketCodec.decodeSnapshot(bytes, bytes.length);
             assertEq(s.snapSeq, dec.snapSeq, "snapSeq identik");
+            assertEq(s.matchId, dec.matchId, "ID pertandingan identik");
             assertEq(s.tick, dec.tick, "tick identik");
             assertEq((int) s.capturesZ, (int) dec.capturesZ, "capturesZ identik");
             assertEq((int) s.capturesX, (int) dec.capturesX, "capturesX identik");
@@ -719,9 +724,7 @@ public class RuleScenarioTest {
         }
     }
 
-    // =========================================================================
     // T-13: Fuzzing 1.500 Tick + Pemeriksaan Seluruh Invariant Bagian 22.3
-    // =========================================================================
     private static void testT13_InvariantsFuzzing() throws Exception {
         GameState st = createTestState(4, 9001L); // 4v4 = 8 pemain, T = 9
         InputQueue q = new InputQueue();
@@ -800,9 +803,7 @@ public class RuleScenarioTest {
         assertTrue(st.scoreBoard.countActivePrisonersHeldBy(Team.X, st.players) <= capX, "I10 gagal X");
     }
 
-    // =========================================================================
     // T-14: Modul 1 & 2 - MapLoader Validasi, MapDownloader, & Replay .rep
-    // =========================================================================
     private static void testT14_IoValidationAndReplay() throws Exception {
         GameConfig cfg = ConfigLoader.load("config/game.properties");
 
@@ -843,9 +844,186 @@ public class RuleScenarioTest {
         repFile.delete();
     }
 
-    // =========================================================================
-    // T-15: Integrasi Live Server TCP + UDP (Modul 3, 4, 5, 6)
-    // =========================================================================
+    // T-19: Verifikasi format CSV dan penanda akhir replay.
+    private static void testT19_Outputs() throws Exception {
+        GameState st = createTestState(1, 19L);
+        File csv = File.createTempFile("hasil-", ".csv");
+        File replay = null;
+        java.util.Locale previous = java.util.Locale.getDefault(java.util.Locale.Category.FORMAT);
+        try {
+            java.util.Locale.setDefault(java.util.Locale.Category.FORMAT, java.util.Locale.GERMANY);
+            benteng.io.ResultStore.appendResult(csv, "uji", 180, 2, "WIN_Z", "TOUCH", 1, 0, 15.5);
+            String line = java.nio.file.Files.readAllLines(csv.toPath()).get(1);
+            assertTrue(line.split(",").length == 9 && line.endsWith(",15.50"), "Format durasi CSV");
+            try (ReplayWriter writer = new ReplayWriter(csv.getParentFile(), st.map, 60, 1, st.players)) {
+                replay = writer.getReplayFile();
+            }
+            try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(replay, "rw")) {
+                file.setLength(file.length() - 1);
+            }
+            try {
+                ReplayReader.read(replay, st.config);
+                throw new AssertionError("Replay tanpa penanda akhir harus ditolak");
+            } catch (java.io.EOFException expected) {
+                // Penanda akhir hilang.
+            }
+        } finally {
+            java.util.Locale.setDefault(java.util.Locale.Category.FORMAT, previous);
+            csv.delete();
+            if (replay != null) replay.delete();
+        }
+    }
+
+    // T-20: Verifikasi input pemain terputus dan target bot.
+    private static void testT20_DisconnectBot() throws Exception {
+        GameState st = createTestState(1, 20L);
+        InputQueue q = new InputQueue();
+        Player human = st.players.get(0), bot = st.players.get(1);
+        human.connected = false;
+        human.dirX = 1;
+        float x = human.x;
+        q.add(InputQueue.Command.move(human.id, (byte) 1, (byte) 0, true));
+        RuleEngine engine = new RuleEngine(st, q);
+        engine.tick(0);
+        assertNear(x, human.x, 0.001, "Input lama setelah disconnect");
+        human.status = Status.TAHANAN;
+        human.number = st.numberT;
+        placeFreeAt(human, st.prisonX.x + 25, st.prisonX.y + 25);
+        bot.isBot = true;
+        placeFreeAt(bot, st.fortressZ.cx, st.fortressZ.cy + 210);
+        engine.tick(1);
+        benteng.server.ServerBotAI ai = new benteng.server.ServerBotAI(st);
+        for (int i = 2; i < 120 && !st.ended; i++) {
+            ai.update(i, q);
+            engine.tick(i);
+        }
+        assertEq(Protocol.RES_WIN_X, st.endResult, "Bot samping harus mencapai benteng kosong");
+    }
+
+    // T-21: Verifikasi penggunaan ulang SINGLE, antrean lobby, dan socket tanpa HELLO.
+    private static void testT21_Single() throws Exception {
+        GameState st = createTestState(1, 21L);
+        st.config.tcpPort = st.config.udpPort = 0;
+        GameServer server = new GameServer(st.config, st.map);
+        server.startServer();
+        int port = server.getActualTcpPort();
+        Peer host = new Peer("Host"), next = new Peer("Baru");
+        try {
+            host.tcp.connect("127.0.0.1", port, host.name);
+            assertTrue(host.await("WELCOME ", 2000) != null, "WELCOME awal");
+            benteng.server.Room room = server.getDefaultRoom();
+            Thread.sleep(150);
+            assertTrue(room.getInputQueue().drain().isEmpty(), "Lobby tidak menimbun MOVE");
+            host.send("ADDBOT X");
+            host.send("READY 1");
+            host.send("START");
+            assertTrue(host.await("START ", 2000) != null, "START awal");
+            try (java.net.Socket late = new java.net.Socket("127.0.0.1", port)) {
+                late.setSoTimeout(2000);
+                new java.io.PrintWriter(late.getOutputStream(), true).println("HELLO Tamu");
+                java.util.Scanner in = new java.util.Scanner(late.getInputStream(), "UTF-8");
+                assertTrue(in.nextLine().startsWith("ERR "), "HELLO saat laga harus ditolak");
+                assertTrue(!in.hasNextLine() && in.ioException() == null, "Koneksi ditutup setelah ERR");
+            }
+            host.close();
+            for (int i = 0; i < 100 && room.isMatchInProgress(); i++) Thread.sleep(20);
+            next.tcp.connect("127.0.0.1", port, next.name);
+            assertTrue(next.await("WELCOME ", 2000) != null, "MAIN dapat dipakai kembali");
+            try (java.net.Socket silent = new java.net.Socket("127.0.0.1", port)) {
+                silent.setSoTimeout(2000);
+                Thread.sleep(100);
+                server.stopServer();
+                assertEq(-1, silent.getInputStream().read(), "Socket tanpa HELLO harus ditutup");
+            }
+        } finally {
+            host.close();
+            next.close();
+            if (server.isRunning()) server.stopServer();
+        }
+    }
+
+    // T-22: Verifikasi identitas laga, sumber UDP, dan konfigurasi tampilan.
+    private static void testT22_Snapshots() throws Exception {
+        GameConfig remote = new GameConfig(), local = new GameConfig();
+        remote.fortressRadiusPerPlayer = 4;
+        remote.playerRadius = 12;
+        Protocol.readDisplayConfig(("CONFIG arena 120 2 1 5 2 " + Protocol.displayConfig(remote)).split(" "), local);
+        assertEq(Protocol.displayConfig(remote), Protocol.displayConfig(local), "Geometri mengikuti server");
+
+        UdpClient client = new UdpClient(new InputState(), 30);
+        java.net.InetAddress address = java.net.InetAddress.getByName("127.0.0.1");
+        try (java.net.DatagramSocket server = new java.net.DatagramSocket(0, address);
+                java.net.DatagramSocket other = new java.net.DatagramSocket(0, address)) {
+            client.start("127.0.0.1", server.getLocalPort(), 123);
+            client.resetSnapshotsForNewMatch(1);
+            client.resetSnapshotsForNewMatch(2);
+            Snapshot s = new Snapshot();
+            s.matchId = 1;
+            s.snapSeq = 900;
+            byte[] prior = PacketCodec.encodeSnapshot(s);
+            s.matchId = 2;
+            byte[] foreign = PacketCodec.encodeSnapshot(s);
+            s.snapSeq = 1;
+            byte[] valid = PacketCodec.encodeSnapshot(s);
+            int port = client.getLocalPort();
+            server.send(new java.net.DatagramPacket(prior, prior.length, address, port));
+            other.send(new java.net.DatagramPacket(foreign, foreign.length, address, port));
+            server.send(new java.net.DatagramPacket(valid, valid.length, address, port));
+            for (int i = 0; i < 100 && client.getLatestSnapshot() == null; i++) Thread.sleep(10);
+            Snapshot got = client.getLatestSnapshot();
+            assertTrue(got != null && got.matchId == 2 && got.snapSeq == 1, "Hanya server dan laga aktif");
+        } finally {
+            client.stop();
+        }
+    }
+
+    // T-23: Verifikasi penolakan callback dan perintah dari sesi TCP lama.
+    private static void testT23_Connection() throws Exception {
+        LinkedBlockingQueue<Runnable> pending = new LinkedBlockingQueue<>();
+        List<String> seen = new ArrayList<>();
+        TcpClient client = new TcpClient(new TcpClient.Listener() {
+            public void dispatch(Runnable event) {
+                pending.add(event);
+            }
+            public void onTcpLine(String line) {
+                seen.add(line);
+            }
+            public void onTcpDisconnected(String reason) {
+                seen.add(reason);
+            }
+        });
+        try (java.net.ServerSocket listener = new java.net.ServerSocket(0)) {
+            listener.setSoTimeout(2000);
+            int old = client.prepareConnection();
+            client.connect(old, "127.0.0.1", listener.getLocalPort(), "Awal");
+            try (java.net.Socket first = listener.accept()) {
+                new java.io.PrintWriter(first.getOutputStream(), true).println("LAMA");
+                Runnable delayed = pending.poll(2, TimeUnit.SECONDS);
+                assertTrue(delayed != null, "Respons pertama harus tertunda");
+                int current = client.prepareConnection();
+                client.connect(current, "127.0.0.1", listener.getLocalPort(), "Baru");
+                client.connect(old, "127.0.0.1", listener.getLocalPort(), "Usang");
+                delayed.run();
+                try (java.net.Socket second = listener.accept()) {
+                    second.setSoTimeout(2000);
+                    java.util.Scanner sent = new java.util.Scanner(second.getInputStream(), "UTF-8");
+                    assertEq("HELLO Baru", sent.nextLine(), "Registrasi sesi baru");
+                    client.sendLine(old, "START");
+                    client.sendLine(current, "READY 1");
+                    assertEq("READY 1", sent.nextLine(), "Perintah sesi lama harus diabaikan");
+                    new java.io.PrintWriter(second.getOutputStream(), true).println("BARU");
+                    Runnable latest = pending.poll(2, TimeUnit.SECONDS);
+                    assertTrue(latest != null, "Sesi aktif harus menerima respons");
+                    latest.run();
+                    assertEq(Arrays.asList("BARU"), seen, "Callback lama tidak boleh dijalankan");
+                }
+            }
+        } finally {
+            client.disconnect();
+        }
+    }
+
+    // T-15: Integrasi server TCP dan UDP (Modul 3–6).
     private static void testT15_LiveTcpUdpIntegration() throws Exception {
         GameConfig cfg = ConfigLoader.load("config/game.properties");
         cfg.tcpPort = 0; // ephemeral port bebas bentrok
@@ -874,6 +1052,7 @@ public class RuleScenarioTest {
                         String[] p = line.split("\\s+");
                         udpZ.start("127.0.0.1", Integer.parseInt(p[4]), Integer.parseInt(p[2]));
                     } else if (line.startsWith("START ")) {
+                        udpZ.resetSnapshotsForNewMatch(Integer.parseInt(line.split(" ")[2]));
                         matchStartedLatch.countDown();
                     } else if (line.startsWith("END ")) {
                         endMsg[0] = line;
@@ -896,6 +1075,7 @@ public class RuleScenarioTest {
                         String[] p = line.split("\\s+");
                         udpX.start("127.0.0.1", Integer.parseInt(p[4]), Integer.parseInt(p[2]));
                     } else if (line.startsWith("START ")) {
+                        udpX.resetSnapshotsForNewMatch(Integer.parseInt(line.split(" ")[2]));
                         matchStartedLatch.countDown();
                     } else if (line.startsWith("END ")) {
                         matchEndedLatch.countDown();
@@ -951,12 +1131,7 @@ public class RuleScenarioTest {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Assertion helpers
-    // -------------------------------------------------------------------------
-    // =========================================================================
     // T-16: Slot spawn penjara terjamin (Acuan 11.3) & penolakan map terlalu kecil (K21)
-    // =========================================================================
     private static void testT16_PrisonSpawnCapacity() throws Exception {
         String[] maps = {"maps/lapangan_sekolah.txt", "maps/contoh.txt"};
         Random rng = new Random(2026L);
@@ -1010,9 +1185,15 @@ public class RuleScenarioTest {
                         for (float[] s : slots) {
                             boolean ok = true;
                             for (float[] o : others) {
-                                if (Math.hypot(s[0] - o[0], s[1] - o[1]) <= clear) { ok = false; break; }
+                                if (Math.hypot(s[0] - o[0], s[1] - o[1]) <= clear) {
+                                    ok = false;
+                                    break;
+                                }
                             }
-                            if (ok) { found = true; break; }
+                            if (ok) {
+                                found = true;
+                                break;
+                            }
                         }
                         assertTrue(found, "selalu harus ada slot bersih dengan N-1 pemain lain");
                     }
@@ -1037,10 +1218,8 @@ public class RuleScenarioTest {
         assertTrue(rejected, "penjara terlalu kecil harus ditolak dengan IllegalStateException");
     }
 
-    // =========================================================================
     // T-17: Server --rooms: lobby utama, buat room, undang, gabung lewat kode,
     //       dua pertandingan paralel yang tidak saling bocor (TCP & UDP).
-    // =========================================================================
     private static final class Peer implements TcpClient.Listener {
         final String name;
         final LinkedBlockingQueue<String> lines = new LinkedBlockingQueue<>();
@@ -1061,6 +1240,9 @@ public class RuleScenarioTest {
                     udp.start("127.0.0.1", Integer.parseInt(p[4]), Integer.parseInt(p[2]));
                 } catch (Exception ignored) {
                 }
+            }
+            if (line.startsWith("START ")) {
+                udp.resetSnapshotsForNewMatch(Integer.parseInt(line.split(" ")[2]));
             }
             lines.add(line);
         }
@@ -1147,6 +1329,8 @@ public class RuleScenarioTest {
             assertTrue(d.await("INVITEFROM ", 1500) != null, "Dewi harus menerima undangan");
             d.send("INVITEDECLINE " + c.id);
             assertTrue(c.await("INFO Dewi_menolak_undangan", 1500) != null, "Citra diberi tahu undangan ditolak");
+            c.send("INVITE " + d.id);
+            assertTrue(d.await("INVITEFROM ", 1500) != null, "Undangan ulang setelah ditolak");
             d.send("ROOMJOIN ZZZZZ");
             assertTrue(d.await("ERR Kode_room_tidak_ditemukan", 1500) != null, "Kode salah harus ditolak");
             d.send("ROOMJOIN " + codeC.toLowerCase());
@@ -1161,7 +1345,10 @@ public class RuleScenarioTest {
             assertTrue(b.await("ERR Hanya_ketua_room_yang_boleh_START", 1500) != null, "Non-ketua tidak boleh START");
 
             // Kedua room siap & mulai -> dua pertandingan paralel
-            a.send("TEAM Z"); b.send("TEAM X"); c.send("TEAM Z"); d.send("TEAM X");
+            a.send("TEAM Z");
+            b.send("TEAM X");
+            c.send("TEAM Z");
+            d.send("TEAM X");
             for (Peer p : all) p.send("READY 1");
             Thread.sleep(150);
             a.send("START");
@@ -1171,6 +1358,9 @@ public class RuleScenarioTest {
             }
             assertTrue(server.findRoom(codeA).isMatchInProgress() && server.findRoom(codeC).isMatchInProgress(),
                     "Kedua room harus bertanding bersamaan");
+            b.send("ROOMLEAVE");
+            assertTrue(b.await("ERR Tidak_bisa_keluar_room", 1500) != null, "Tidak boleh pindah saat laga");
+            assertEq(2, server.findRoom(codeA).memberCount(), "Roster tetap setelah keluar ditolak");
 
             // UDP: tiap pemain menerima snapshot room-nya sendiri (berisi 2 pemain, bukan 4)
             for (Peer p : all) {
@@ -1223,9 +1413,7 @@ public class RuleScenarioTest {
         }
     }
 
-    // =========================================================================
     // T-18: Bot server-side fleksibel di dalam Room (3 manusia + 1 bot = 2v2)
-    // =========================================================================
     private static void testT18_RoomBotsAndAutoBalance() throws Exception {
         GameConfig cfg = ConfigLoader.load("config/game.properties");
         cfg.tcpPort = 0;
@@ -1369,6 +1557,7 @@ public class RuleScenarioTest {
         }
     }
 
+    // Fungsi bantu untuk memeriksa hasil pengujian.
     private static void assertNums(GameState st, int... expected) {
         for (int i = 0; i < expected.length; i++) {
             int actual = st.players.get(i).number;

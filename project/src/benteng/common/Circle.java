@@ -15,6 +15,7 @@ public class Circle {
         this.r = r;
     }
 
+    // Uji kontak dengan jumlah radius dan toleransi untuk titik di tepi.
     public boolean touchesOrOverlaps(Circle other, float eps) {
         double dx = (double) this.cx - other.cx;
         double dy = (double) this.cy - other.cy;

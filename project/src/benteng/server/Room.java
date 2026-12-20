@@ -6,6 +6,7 @@ import benteng.common.Player;
 import benteng.common.Protocol;
 import benteng.common.Team;
 import benteng.io.MapLoader;
+
 import java.net.DatagramSocket;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +27,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class Room {
     public static final int MAX_MEMBERS = 10; // kapasitas uji MVP: 5v5
+    private static final AtomicInteger NEXT_MATCH = new AtomicInteger();
 
     private final String code;
     private final GameServer server;
@@ -90,9 +92,7 @@ public class Room {
         server.logServer("[Room " + code + "] " + msg);
     }
 
-    // =========================================================================
     // KEANGGOTAAN
-    // =========================================================================
 
     /** @return null jika berhasil, atau alasan penolakan (format kata_dengan_garis_bawah). */
     public String addMember(ClientHandler handler) {
@@ -125,8 +125,8 @@ public class Room {
             p.dirY = 0;
             p.sprintHeld = false;
             members.add(handler);
+            handler.setRoom(this);
         }
-        handler.setRoom(this);
         return null;
     }
 
@@ -134,31 +134,35 @@ public class Room {
      * Mengeluarkan anggota. Jika pertandingan sedang berjalan, pemain tetap ada di GameState
      * (arah 0, tidak mengubah N/T, tetap dihitung untuk ambang menyerah) sesuai usul Q1.
      *
-     * @return true jika room sekarang kosong.
+     * @return false bila keluar sukarela ditolak karena pertandingan sudah mulai.
      */
-    public boolean removeMember(ClientHandler handler) {
-        boolean empty;
+    public boolean removeMember(ClientHandler handler, boolean disconnected) {
         synchronized (roomLock) {
-            members.remove(handler);
+            if (matchInProgress && !disconnected) return false;
+            if (!members.remove(handler)) return false;
+            handler.setRoom(null);
             Player p = handler.getPlayer();
-            if (p != null && matchInProgress) {
-                p.connected = false;
-                p.dirX = 0;
-                p.dirY = 0;
-                p.sprintHeld = false;
-            }
-            if (p != null && !matchInProgress) {
+            if (matchInProgress) {
+                p.connected = false; // GameLoop menetralkan arah setelah drain.
+            } else {
                 p.ready = false;
             }
-            empty = members.isEmpty();
-            if (empty) {
+            if (members.isEmpty()) {
                 bots.clear();
+                if (server.isRoomsMode()) closed = true;
+                if (currentLoop != null) currentLoop.stopLoop();
+            }
+            return true;
+        }
+    }
+
+    // Periksa room dan status laga di bawah kunci yang sama sebelum memasukkan input.
+    public void queueMove(ClientHandler handler, byte dx, byte dy, boolean sprint) {
+        synchronized (roomLock) {
+            if (matchInProgress && !closed && handler.getRoom() == this) {
+                inputQueue.add(InputQueue.Command.move(handler.getPlayer().id, dx, dy, sprint));
             }
         }
-        if (handler.getRoom() == this) {
-            handler.setRoom(null);
-        }
-        return empty;
     }
 
     public boolean isLeader(ClientHandler handler) {
@@ -207,9 +211,7 @@ public class Room {
         }
     }
 
-    // =========================================================================
     // SIARAN TCP KE ANGGOTA ROOM
-    // =========================================================================
     public void broadcastTcp(String line) {
         for (ClientHandler h : snapshotMembers()) {
             h.enqueueSend(line);
@@ -297,6 +299,7 @@ public class Room {
         }
     }
 
+    // Susun satu baris LOBBY untuk memperbarui tampilan anggota.
     public String buildLobbyStatusLine() {
         List<ClientHandler> copyMembers;
         List<Player> copyBots;
@@ -312,19 +315,19 @@ public class Room {
             if (!first) sb.append(';');
             first = false;
             sb.append(p.id).append(':')
-              .append(p.name).append(':')
-              .append(p.team.name()).append(':')
-              .append(p.ready ? '1' : '0').append(':')
-              .append(i == 0 ? 'H' : 'P');
+                .append(p.name).append(':')
+                .append(p.team.name()).append(':')
+                .append(p.ready ? '1' : '0').append(':')
+                .append(i == 0 ? 'H' : 'P');
         }
         for (Player b : copyBots) {
             if (!first) sb.append(';');
             first = false;
             sb.append(b.id).append(':')
-              .append(b.name).append(':')
-              .append(b.team.name()).append(':')
-              .append('1').append(':')
-              .append('B');
+                .append(b.name).append(':')
+                .append(b.team.name()).append(':')
+                .append('1').append(':')
+                .append('B');
         }
         return sb.toString();
     }
@@ -333,9 +336,7 @@ public class Room {
         broadcastTcp(buildLobbyStatusLine());
     }
 
-    // =========================================================================
     // MULAI & SELESAI PERTANDINGAN
-    // =========================================================================
 
     /**
      * Memvalidasi syarat START (Bagian 10.3 Rancangan Teknis) lalu menjalankan GameLoop room ini.
@@ -373,6 +374,7 @@ public class Room {
                 return "Jumlah_pemain_Tim_Z_(" + countZ + ")_dan_Tim_X_(" + countX + ")_harus_sama";
             }
 
+            // Tetapkan daftar peserta dan tandai pertandingan aktif di bawah kunci room.
             matchPlayers = lobby;
             matchInProgress = true;
             inputQueue.clear();
@@ -396,12 +398,19 @@ public class Room {
                 + config.scoreWeightPrison + " "
                 + config.scoreWeightCapture + " "
                 + state.numberT + " "
-                + state.maxTeamSize);
-        broadcastTcp(Protocol.START + " 0");
+                + state.maxTeamSize + " " + Protocol.displayConfig(config));
+        // Identitas baru memungkinkan klien membedakan snapshot dari laga sebelumnya.
+        int matchId = NEXT_MATCH.incrementAndGet();
+        broadcastTcp(Protocol.START + " 0 " + matchId);
 
         RuleEngine engine = new RuleEngine(state, inputQueue);
-        UdpBroadcaster broadcaster = new UdpBroadcaster(udpSocket);
+        UdpBroadcaster broadcaster = new UdpBroadcaster(udpSocket, matchId);
         synchronized (roomLock) {
+            if (members.isEmpty() || closed) {
+                matchInProgress = false;
+                inputQueue.clear();
+                return "Room_kosong";
+            }
             currentLoop = new GameLoop(this, state, engine, broadcaster, tickCounter, latestScoreZ, latestScoreX);
             currentLoopThread = new Thread(currentLoop, "GameLoop-" + code);
             currentLoopThread.start();
@@ -415,6 +424,7 @@ public class Room {
     public void onMatchLoopFinished() {
         synchronized (roomLock) {
             matchInProgress = false;
+            inputQueue.clear();
             currentLoop = null;
             currentLoopThread = null;
             for (ClientHandler h : members) {

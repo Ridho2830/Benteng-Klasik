@@ -23,6 +23,7 @@ public class MatchLogger implements AutoCloseable {
 
     private final File logFile;
     private final PrintWriter out;
+    private boolean failed;
     private long lastPeriodicFlushMs = System.currentTimeMillis();
 
     public MatchLogger() throws IOException {
@@ -51,27 +52,28 @@ public class MatchLogger implements AutoCloseable {
         return logFile;
     }
 
+    // Tulis kejadian pertandingan dengan nomor tick. Kejadian penting langsung di-flush.
     public synchronized void logEvent(long tick, String type, String detail, boolean important) {
-        if (out == null) return;
+        if (failed) return;
         out.printf("[tick=%d] %s %s%n", tick, type, detail);
         long now = System.currentTimeMillis();
         if (important || (now - lastPeriodicFlushMs >= 1000L)) {
-            out.flush();
+            flush();
             lastPeriodicFlushMs = now;
         }
     }
 
     public synchronized void flush() {
-        if (out != null) {
-            out.flush();
+        // checkError juga melakukan flush saat stream masih terbuka.
+        if (!failed && out.checkError()) {
+            failed = true;
+            System.err.println("Gagal menulis log " + logFile);
         }
     }
 
     @Override
     public synchronized void close() {
-        if (out != null) {
-            out.flush();
-            out.close();
-        }
+        out.close();
+        flush();
     }
 }

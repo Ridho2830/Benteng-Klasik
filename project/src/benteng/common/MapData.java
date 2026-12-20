@@ -125,6 +125,7 @@ public class MapData {
         return new Circle(base.cx, base.cy, cfg.scaledFortressRadius(base.r, teamSize));
     }
 
+    // Zona regenerasi dihitung dari benteng, radius pemain, dan jarak tambahan.
     public Circle getRegenZone(Team t, GameConfig cfg, int teamSize) {
         Circle fort = getFortress(t, cfg, teamSize);
         float extra = (t == Team.Z) ? regenExtraZ : regenExtraX;

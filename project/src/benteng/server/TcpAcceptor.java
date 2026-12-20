@@ -19,6 +19,7 @@ public class TcpAcceptor extends Thread {
         this.server = server;
     }
 
+    // accept() menunggu klien baru pada thread ini, kemudian menyerahkan socket ke ClientHandler.
     @Override
     public void run() {
         while (server.isRunning() && !serverSocket.isClosed()) {
@@ -26,7 +27,8 @@ public class TcpAcceptor extends Thread {
                 Socket link = serverSocket.accept();
                 link.setTcpNoDelay(true);
                 ClientHandler handler = new ClientHandler(link, server, ++clientCounter);
-                handler.start();
+                if (server.trackConnection(handler)) handler.start();
+                else handler.closeConnection();
             } catch (IOException e) {
                 if (server.isRunning()) {
                     server.logServer("TcpAcceptor berhenti: " + e.getMessage());

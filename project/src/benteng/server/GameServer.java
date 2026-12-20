@@ -6,6 +6,7 @@ import benteng.common.Player;
 import benteng.common.Protocol;
 import benteng.io.ConfigLoader;
 import benteng.io.MapLoader;
+
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.ServerSocket;
@@ -32,6 +33,7 @@ public class GameServer {
 
     private final ClientRegistry registry = new ClientRegistry();
     private final Object roomsLock = new Object();
+    private final List<ClientHandler> connections = new ArrayList<>();
     private final Map<String, Room> rooms = new LinkedHashMap<>();
     private final SecureRandom codeRng = new SecureRandom();
     private Room defaultRoom; // hanya mode SINGLE
@@ -91,6 +93,7 @@ public class GameServer {
         return udpSocket != null ? udpSocket.getLocalPort() : config.udpPort;
     }
 
+    // Buka port TCP dan UDP, lalu jalankan thread penerima dan penyiar waktu.
     public void startServer() throws IOException {
         if (running) return;
         tcpServerSocket = new ServerSocket(config.tcpPort);
@@ -117,17 +120,34 @@ public class GameServer {
                 + " | " + MapLoader.summarize(activeMap));
     }
 
+    // Catat socket sejak diterima agar koneksi sebelum HELLO juga dapat ditutup.
+    boolean trackConnection(ClientHandler handler) {
+        synchronized (connections) {
+            if (!running) return false;
+            connections.add(handler);
+            return true;
+        }
+    }
+
+    // Ambil daftar koneksi di bawah kunci sebelum menutup socket dan thread.
     public void stopServer() {
-        running = false;
+        List<ClientHandler> open;
+        synchronized (connections) {
+            running = false;
+            open = new ArrayList<>(connections);
+        }
 
         // Tutup socket terlebih dahulu agar accept() dan receive() yang blocking segera keluar (Bagian 8.3)
-        try { if (tcpServerSocket != null) tcpServerSocket.close(); } catch (IOException ignored) {}
+        try {
+            if (tcpServerSocket != null) tcpServerSocket.close();
+        } catch (IOException ignored) {
+        }
         if (udpSocket != null) udpSocket.close();
 
         for (Room r : snapshotRooms()) {
             r.close();
         }
-        for (ClientHandler ch : registry.snapshotHandlers()) {
+        for (ClientHandler ch : open) {
             ch.closeConnection();
         }
 
@@ -150,9 +170,7 @@ public class GameServer {
         }
     }
 
-    // =========================================================================
     // MANAJEMEN ROOM
-    // =========================================================================
     public List<Room> snapshotRooms() {
         synchronized (roomsLock) {
             return new ArrayList<>(rooms.values());
@@ -210,31 +228,30 @@ public class GameServer {
      * Mengeluarkan pemain dari room-nya, lalu memperbarui roster room & daftar online.
      * Jika room kosong dan tidak sedang bertanding, room dihapus.
      */
-    public void leaveRoom(ClientHandler handler) {
+    public boolean leaveRoom(ClientHandler handler, boolean disconnected) {
         Room room = handler.getRoom();
-        if (room == null) return;
-        boolean empty = room.removeMember(handler);
-        if (empty) {
-            if (room.isMatchInProgress()) {
-                // Semua pemain pergi di tengah laga: hentikan GameLoop agar tidak berjalan sia-sia
-                room.close();
+        if (room == null || !room.removeMember(handler, disconnected)) return false;
+        if (room.memberCount() == 0) {
+            // MAIN dipakai lagi sesudah loop lama berhenti.
+            if (room != defaultRoom) {
                 synchronized (roomsLock) {
-                    if (room != defaultRoom) rooms.remove(room.getCode());
+                    rooms.remove(room.getCode(), room);
                 }
-            } else {
-                removeRoomIfEmpty(room);
+                room.close();
             }
         } else {
             room.broadcastLobbyUpdate();
         }
+        return true;
     }
 
-    // =========================================================================
     // KONEKSI KLIEN
-    // =========================================================================
     public void onClientDisconnected(ClientHandler handler) {
         Player p = handler.getPlayer();
-        leaveRoom(handler);
+        synchronized (connections) {
+            connections.remove(handler);
+        }
+        leaveRoom(handler, true);
         registry.removeHandler(handler);
         if (p != null) {
             logServer("Klien keluar/terputus: " + p.name + " (id=" + p.id + ")");

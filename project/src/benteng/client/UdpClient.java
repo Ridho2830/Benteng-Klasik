@@ -2,6 +2,7 @@ package benteng.client;
 
 import benteng.common.PacketCodec;
 import benteng.common.Snapshot;
+
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -25,8 +26,10 @@ public class UdpClient {
     private int inputSeq = 0;
 
     private volatile boolean running = false;
+    // Referensi volatile membuat snapshot terbaru terlihat oleh EDT yang menggambar arena.
     private volatile Snapshot latestSnapshot = null;
     private volatile int lastSnapSeq = -1;
+    private int activeMatch;
     private volatile long lastSnapshotTimeMs = 0L;
 
     private Thread receiverThread;
@@ -42,9 +45,7 @@ public class UdpClient {
         this.token = token;
         this.serverAddr = new InetSocketAddress(InetAddress.getByName(serverHost), serverUdpPort);
         this.socket = new DatagramSocket();
-        this.latestSnapshot = null;
-        this.lastSnapSeq = -1;
-        this.lastSnapshotTimeMs = 0L;
+        resetSnapshotsForNewMatch(0);
         synchronized (sendLock) {
             this.inputSeq = 0;
         }
@@ -73,12 +74,15 @@ public class UdpClient {
         return t == 0L ? Long.MAX_VALUE : (System.currentTimeMillis() - t);
     }
 
-    public void resetSnapshotsForNewMatch() {
+    // Reset identitas laga, urutan paket, dan waktu tunggu dalam satu bagian kritis.
+    public synchronized void resetSnapshotsForNewMatch(int matchId) {
+        activeMatch = matchId;
         latestSnapshot = null;
         lastSnapSeq = -1;
-        lastSnapshotTimeMs = 0L;
+        lastSnapshotTimeMs = System.currentTimeMillis();
     }
 
+    // Periksa endpoint, identitas laga, dan urutan sebelum menerbitkan snapshot.
     private void receiveLoop() {
         byte[] buf = new byte[1024];
         DatagramPacket in = new DatagramPacket(buf, buf.length);
@@ -87,12 +91,13 @@ public class UdpClient {
             try {
                 in.setLength(buf.length); // Reset panjang buffer penuh sebelum receive berikutnya!
                 socket.receive(in);
+                if (!serverAddr.equals(in.getSocketAddress())) continue;
                 Snapshot snap = PacketCodec.decodeSnapshot(in.getData(), in.getLength());
-                // Bagian 11.5: Buang paket terlambat atau duplikat
-                if (snap.snapSeq > lastSnapSeq) {
+                synchronized (this) {
+                    if (activeMatch == 0 || snap.matchId != activeMatch || snap.snapSeq <= lastSnapSeq) continue;
                     lastSnapSeq = snap.snapSeq;
-                    latestSnapshot = snap;
                     lastSnapshotTimeMs = System.currentTimeMillis();
+                    latestSnapshot = snap;
                 }
             } catch (IOException e) {
                 if (!running) break;
@@ -109,6 +114,7 @@ public class UdpClient {
         sendCurrentInputPacket();
     }
 
+    // Kunci pengiriman menjaga nomor urut saat heartbeat dan perubahan tombol terjadi bersamaan.
     private void sendCurrentInputPacket() {
         DatagramSocket sock = this.socket;
         InetSocketAddress addr = this.serverAddr;
@@ -159,6 +165,7 @@ public class UdpClient {
         }
     }
 
+    // Tutup socket untuk membebaskan receive() yang menunggu, lalu tunggu thread pekerja.
     public void stop() {
         running = false;
         inputState.setOnChangeListener(null);
@@ -167,10 +174,16 @@ public class UdpClient {
             socket.close();
         }
         if (receiverThread != null && receiverThread != Thread.currentThread()) {
-            try { receiverThread.join(500L); } catch (InterruptedException ignored) {}
+            try {
+                receiverThread.join(500L);
+            } catch (InterruptedException ignored) {
+            }
         }
         if (senderThread != null && senderThread != Thread.currentThread()) {
-            try { senderThread.join(500L); } catch (InterruptedException ignored) {}
+            try {
+                senderThread.join(500L);
+            } catch (InterruptedException ignored) {
+            }
         }
         socket = null;
     }

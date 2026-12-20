@@ -3,6 +3,7 @@ package benteng.server;
 import benteng.common.Player;
 import benteng.common.Protocol;
 import benteng.common.Team;
+
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
@@ -49,6 +50,7 @@ public class ClientHandler extends Thread {
         this.room = room;
     }
 
+    // Masukkan pesan ke antrean tanpa menunggu klien membacanya.
     public void enqueueSend(String line) {
         if (!active || line == null) return;
         if (!outboundQueue.offer(line)) {
@@ -71,8 +73,8 @@ public class ClientHandler extends Thread {
     @Override
     public void run() {
         try (Scanner in = new Scanner(socket.getInputStream(), StandardCharsets.UTF_8.name());
-             PrintWriter out = new PrintWriter(
-                     new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true)) {
+                PrintWriter out = new PrintWriter(
+                        new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true)) {
 
             startWriterLoop(out);
 
@@ -89,7 +91,7 @@ public class ClientHandler extends Thread {
                     out.println(Protocol.BYE);
                     break;
                 }
-                handleCommand(line);
+                handleCommand(line, out);
             }
         } catch (NoSuchElementException ignored) {
             // Klien putus tiba-tiba tanpa BYE (Bagian 10.2)
@@ -110,6 +112,7 @@ public class ClientHandler extends Thread {
         }
     }
 
+    // Pisahkan pengiriman TCP dari pembacaan agar pesan game loop dapat diproses melalui antrean.
     private void startWriterLoop(PrintWriter out) {
         writerThread = new Thread(() -> {
             try {
@@ -128,7 +131,8 @@ public class ClientHandler extends Thread {
         writerThread.start();
     }
 
-    private void handleCommand(String line) {
+    // Pisahkan perintah berdasarkan kata pertama sesuai konstanta Protocol.
+    private void handleCommand(String line, PrintWriter out) {
         String[] parts = line.split("\\s+");
         String cmd = parts[0].toUpperCase();
 
@@ -139,7 +143,7 @@ public class ClientHandler extends Thread {
 
         switch (cmd) {
             case Protocol.HELLO:
-                handleHello(parts);
+                handleHello(parts, out);
                 break;
             case Protocol.RENAME:
                 handleRename(parts);
@@ -317,13 +321,15 @@ public class ClientHandler extends Thread {
         return r;
     }
 
-    private void handleHello(String[] parts) {
+    // Daftarkan pemain dan kirim token untuk mengenali pengirim paket UDP.
+    private void handleHello(String[] parts, PrintWriter out) {
         if (player != null) {
             enqueueSend(Protocol.ERR + " Sudah_terdaftar");
             return;
         }
         if (!server.isRoomsMode() && server.isMatchInProgress()) {
-            enqueueSend(Protocol.ERR + " Pertandingan_sedang_berlangsung");
+            out.println(Protocol.ERR + " Pertandingan_sedang_berlangsung");
+            active = false;
             return;
         }
         if (parts.length < 2) {
@@ -344,7 +350,8 @@ public class ClientHandler extends Thread {
             Room def = server.getDefaultRoom();
             String err = def.addMember(this);
             if (err != null) {
-                enqueueSend(Protocol.ERR + " " + err);
+                out.println(Protocol.ERR + " " + err);
+                active = false;
                 return;
             }
             boolean isLeader = def.isLeader(this);
@@ -446,11 +453,10 @@ public class ClientHandler extends Thread {
             enqueueSend(Protocol.ERR + " Kamu_belum_masuk_room");
             return;
         }
-        if (r.isMatchInProgress()) {
+        if (!server.leaveRoom(this, false)) {
             enqueueSend(Protocol.ERR + " Tidak_bisa_keluar_room_saat_pertandingan");
             return;
         }
-        server.leaveRoom(this);
         enqueueSend(Protocol.ROOM + " -");
         r.broadcastTcp(Protocol.INFO + " " + player.name + "_keluar_room");
         server.broadcastOnlineList();

@@ -4,6 +4,7 @@ import benteng.common.PacketCodec;
 import benteng.common.Player;
 import benteng.common.Snapshot;
 import benteng.common.Team;
+
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -21,8 +22,11 @@ public class UdpBroadcaster {
     // Opsi simulasi kehilangan paket untuk pengujian ketahanan UDP (Bagian 11.7)
     private volatile double simulatedDropProbability = 0.0;
 
-    public UdpBroadcaster(DatagramSocket socket) {
+    private final int matchId;
+
+    public UdpBroadcaster(DatagramSocket socket, int matchId) {
         this.socket = socket;
+        this.matchId = matchId;
     }
 
     public void setSimulatedDropProbability(double prob) {
@@ -44,6 +48,8 @@ public class UdpBroadcaster {
             Snapshot snapZ = state.bushVisibility.buildSnapshotForTeam(state, Team.Z, snapSeq, tick);
             Snapshot snapX = state.bushVisibility.buildSnapshotForTeam(state, Team.X, snapSeq, tick);
 
+            // Sertakan identitas laga pada kedua paket untuk menyaring snapshot lama.
+            snapZ.matchId = snapX.matchId = matchId;
             byte[] bytesZ = PacketCodec.encodeSnapshot(snapZ);
             byte[] bytesX = PacketCodec.encodeSnapshot(snapX);
 
